@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, screen, waitFor, within } from '@testing-library/react'
 
 import EmailSyncConfigurationPage from '@/pages/email-sync-configuration'
-import { renderWithProviders } from '@/test/utils'
+import { i18n, renderWithProviders, t } from '@/test/utils'
 import type { Account, EmailSyncRule } from '@/types'
 
 const api = vi.hoisted(() => ({
@@ -21,10 +21,18 @@ const toast = vi.hoisted(() => ({
   error: vi.fn(),
 }))
 
+const workspace = vi.hoisted(() => ({ canWrite: true }))
+
 vi.mock('@/lib/api', () => api)
 vi.mock('sonner', () => ({ toast }))
+vi.mock('@/contexts/workspace-context', () => ({
+  useWorkspace: () => ({
+    current: { id: 'workspace-1' },
+    canWrite: workspace.canWrite,
+  }),
+}))
 
-const accounts = [
+const accountFixtures = [
   { id: 'acc-1', name: 'Checking', display_name: 'Main Checking' },
   { id: 'acc-2', name: 'Savings', display_name: '' },
 ] as unknown as Account[]
@@ -43,7 +51,9 @@ function rule(overrides: Partial<EmailSyncRule> = {}): EmailSyncRule {
   }
 }
 
-function googleAuthResponse(overrides: Partial<{ isAuth: boolean; redirect_uri: string; last_sync_date: string | null }> = {}) {
+function googleAuthResponse(
+  overrides: Partial<{ isAuth: boolean; redirect_uri: string; last_sync_date: string | null }> = {},
+) {
   return {
     isAuth: false,
     redirect_uri: 'https://accounts.google.com/o/oauth2/auth',
@@ -58,15 +68,19 @@ function dispatchGoogleMessage(source: Window, data: unknown) {
   window.dispatchEvent(event)
 }
 
+async function fillCreateForm(user: ReturnType<typeof renderWithProviders>['user']) {
+  await user.click(screen.getByRole('combobox', { name: t('emailSync.rules.account') }))
+  await user.click(await screen.findByRole('option', { name: 'Main Checking' }))
+  await user.type(screen.getByLabelText(t('emailSync.rules.sender')), 'alerts@bank.com')
+  await user.type(screen.getByLabelText(t('emailSync.rules.subject')), 'Transaction notification')
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  workspace.canWrite = true
   api.emailSyncRules.list.mockResolvedValue([])
-  api.accounts.list.mockResolvedValue(accounts)
+  api.accounts.list.mockResolvedValue(accountFixtures)
   api.googleAuth.validateAuth.mockResolvedValue(googleAuthResponse())
-})
-
-afterEach(() => {
-  vi.restoreAllMocks()
 })
 
 describe('EmailSyncConfigurationPage rules', () => {
@@ -90,16 +104,16 @@ describe('EmailSyncConfigurationPage rules', () => {
   it('shows the empty state when there are no rules', async () => {
     renderWithProviders(<EmailSyncConfigurationPage />)
 
-    expect(await screen.findByText('No transaction sync rules yet.')).toBeInTheDocument()
+    expect(await screen.findByText(t('emailSync.rules.empty'))).toBeInTheDocument()
   })
 
-  it('does not submit an incomplete rule', async () => {
+  it('does not submit an incomplete rule and explains why', async () => {
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
 
-    await user.click(screen.getByRole('button', { name: /Add rule/i }))
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.add') }))
 
     expect(api.emailSyncRules.create).not.toHaveBeenCalled()
-    expect(toast.error).toHaveBeenCalledWith('Select an account and enter a sender and subject')
+    expect(await screen.findByRole('alert')).toHaveTextContent(t('emailSync.rules.incomplete'))
   })
 
   it('creates a trimmed rule and refreshes the list', async () => {
@@ -107,21 +121,23 @@ describe('EmailSyncConfigurationPage rules', () => {
       rule({ id: 'new-rule', sender: 'sender@bank.com', subject: 'New rule' }),
     )
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
-    await screen.findByText('No transaction sync rules yet.')
+    await screen.findByText(t('emailSync.rules.empty'))
 
-    await user.click(screen.getByRole('combobox'))
+    await user.click(screen.getByRole('combobox', { name: t('emailSync.rules.account') }))
     await user.click(await screen.findByRole('option', { name: 'Main Checking' }))
-    await user.type(screen.getByPlaceholderText('alerts@bank.com'), '  sender@bank.com  ')
-    await user.type(screen.getByPlaceholderText('Transaction notification'), '  New rule  ')
-    await user.click(screen.getByRole('button', { name: /Add rule/i }))
+    await user.type(screen.getByLabelText(t('emailSync.rules.sender')), '  sender@bank.com  ')
+    await user.type(screen.getByLabelText(t('emailSync.rules.subject')), '  New rule  ')
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.add') }))
 
-    await waitFor(() => expect(api.emailSyncRules.create).toHaveBeenCalledWith({
-      account_id: 'acc-1',
-      sender: 'sender@bank.com',
-      subject: 'New rule',
-    }))
+    await waitFor(() =>
+      expect(api.emailSyncRules.create).toHaveBeenCalledWith({
+        account_id: 'acc-1',
+        sender: 'sender@bank.com',
+        subject: 'New rule',
+      }),
+    )
     await waitFor(() => expect(api.emailSyncRules.list).toHaveBeenCalledTimes(2))
-    expect(toast.success).toHaveBeenCalledWith('Email sync rule created')
+    expect(toast.success).toHaveBeenCalledWith(t('emailSync.rules.created'))
   })
 
   it('edits a rule and resets the form on success', async () => {
@@ -130,38 +146,63 @@ describe('EmailSyncConfigurationPage rules', () => {
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
     await screen.findByText('Transaction notification')
 
-    await user.click(screen.getByRole('button', { name: 'Edit rule' }))
-    expect(screen.getByPlaceholderText('alerts@bank.com')).toHaveValue('alerts@bank.com')
-    expect(screen.getByPlaceholderText('Transaction notification')).toHaveValue('Transaction notification')
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.edit') }))
+    expect(screen.getByLabelText(t('emailSync.rules.sender'))).toHaveValue('alerts@bank.com')
+    expect(screen.getByLabelText(t('emailSync.rules.subject'))).toHaveValue('Transaction notification')
 
-    const subject = screen.getByPlaceholderText('Transaction notification')
+    const subject = screen.getByLabelText(t('emailSync.rules.subject'))
     await user.clear(subject)
     await user.type(subject, ' Updated subject ')
-    await user.click(screen.getByRole('button', { name: /Save changes/i }))
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.save') }))
 
-    await waitFor(() => expect(api.emailSyncRules.update).toHaveBeenCalledWith('rule-1', {
-      account_id: 'acc-1',
-      sender: 'alerts@bank.com',
-      subject: 'Updated subject',
-    }))
-    expect(await screen.findByRole('button', { name: /Add rule/i })).toBeInTheDocument()
-    expect(toast.success).toHaveBeenCalledWith('Email sync rule updated')
+    await waitFor(() =>
+      expect(api.emailSyncRules.update).toHaveBeenCalledWith('rule-1', {
+        account_id: 'acc-1',
+        sender: 'alerts@bank.com',
+        subject: 'Updated subject',
+      }),
+    )
+    expect(await screen.findByRole('button', { name: t('emailSync.rules.add') })).toBeInTheDocument()
+    expect(toast.success).toHaveBeenCalledWith(t('emailSync.rules.updated'))
   })
 
-  it('deletes a rule only after confirmation', async () => {
+  it('asks for confirmation before deleting a rule', async () => {
     api.emailSyncRules.list.mockResolvedValue([rule()])
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
     await screen.findByText('Transaction notification')
 
-    await user.click(screen.getByRole('button', { name: 'Delete rule' }))
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.delete') }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(t('emailSync.rules.deleteDescription', { subject: 'Transaction notification' }))
     expect(api.emailSyncRules.delete).not.toHaveBeenCalled()
 
-    confirm.mockReturnValue(true)
-    await user.click(screen.getByRole('button', { name: 'Delete rule' }))
+    await user.click(within(dialog).getByRole('button', { name: t('common.cancel') }))
+    expect(api.emailSyncRules.delete).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.delete') }))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: t('common.delete') }),
+    )
 
     await waitFor(() => expect(api.emailSyncRules.delete).toHaveBeenCalledWith('rule-1'))
-    expect(toast.success).toHaveBeenCalledWith('Email sync rule deleted')
+    expect(toast.success).toHaveBeenCalledWith(t('emailSync.rules.deleted'))
+  })
+
+  it('clears the edit form when the rule being edited is deleted', async () => {
+    api.emailSyncRules.list.mockResolvedValue([rule()])
+    const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
+    await screen.findByText('Transaction notification')
+
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.edit') }))
+    expect(screen.getByRole('button', { name: t('emailSync.rules.save') })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.delete') }))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: t('common.delete') }),
+    )
+
+    expect(await screen.findByRole('button', { name: t('emailSync.rules.add') })).toBeInTheDocument()
   })
 
   it('shows an API error when saving fails', async () => {
@@ -169,28 +210,66 @@ describe('EmailSyncConfigurationPage rules', () => {
       response: { data: { detail: 'An identical email sync rule already exists' } },
     })
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
-    await screen.findByText('No transaction sync rules yet.')
+    await screen.findByText(t('emailSync.rules.empty'))
 
-    await user.click(screen.getByRole('combobox'))
-    await user.click(await screen.findByRole('option', { name: 'Main Checking' }))
-    await user.type(screen.getByPlaceholderText('alerts@bank.com'), 'alerts@bank.com')
-    await user.type(screen.getByPlaceholderText('Transaction notification'), 'Transaction notification')
-    await user.click(screen.getByRole('button', { name: /Add rule/i }))
+    await fillCreateForm(user)
+    await user.click(screen.getByRole('button', { name: t('emailSync.rules.add') }))
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      'An identical email sync rule already exists',
-    ))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('An identical email sync rule already exists'),
+    )
+  })
+
+  it('shows a retry action when rules fail to load', async () => {
+    api.emailSyncRules.list.mockRejectedValueOnce(new Error('network down')).mockResolvedValueOnce([rule()])
+    const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
+
+    expect(await screen.findByText(t('emailSync.errors.loadRules'))).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: t('common.retry') }))
+
+    expect(await screen.findByText('Transaction notification')).toBeInTheDocument()
+  })
+
+  it('disables rule creation when accounts fail to load', async () => {
+    api.accounts.list.mockRejectedValue(new Error('network down'))
+    renderWithProviders(<EmailSyncConfigurationPage />)
+
+    expect(await screen.findByText(t('emailSync.errors.loadAccounts'))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: t('emailSync.rules.add') })).toBeDisabled()
+  })
+
+  it('renders read-only and hides write controls for viewers', async () => {
+    workspace.canWrite = false
+    api.emailSyncRules.list.mockResolvedValue([rule()])
+
+    renderWithProviders(<EmailSyncConfigurationPage />)
+
+    expect(await screen.findByText(t('emailSync.readOnly'))).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('emailSync.rules.add') })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('emailSync.rules.edit') })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('emailSync.rules.delete') })).not.toBeInTheDocument()
+    expect(api.googleAuth.validateAuth).not.toHaveBeenCalled()
   })
 })
 
 describe('EmailSyncConfigurationPage Google connection', () => {
-  it('shows the connected state when Gmail is authenticated', async () => {
-    api.googleAuth.validateAuth.mockResolvedValue(googleAuthResponse({ isAuth: true, redirect_uri: '' }))
+  it('shows the connected state and the last sync date when Gmail is authenticated', async () => {
+    const lastSync = '2026-11-01T12:00:00Z'
+    api.googleAuth.validateAuth.mockResolvedValue(
+      googleAuthResponse({ isAuth: true, redirect_uri: '', last_sync_date: lastSync }),
+    )
 
     renderWithProviders(<EmailSyncConfigurationPage />)
 
-    expect(await screen.findByText('Gmail is connected.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Authenticate Gmail/i })).not.toBeInTheDocument()
+    expect(await screen.findByText(t('emailSync.gmail.connected'))).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        t('emailSync.gmail.lastSync', {
+          date: new Date(lastSync).toLocaleString(i18n.language),
+        }),
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('emailSync.gmail.authenticate') })).not.toBeInTheDocument()
   })
 
   it('opens the Google auth popup with the redirect URL', async () => {
@@ -198,8 +277,7 @@ describe('EmailSyncConfigurationPage Google connection', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(popup)
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
 
-    const button = await screen.findByRole('button', { name: /Authenticate Gmail/i })
-    await waitFor(() => expect(button).toBeEnabled())
+    const button = await screen.findByRole('button', { name: t('emailSync.gmail.authenticate') })
     await user.click(button)
 
     expect(open).toHaveBeenCalledWith(
@@ -217,15 +295,14 @@ describe('EmailSyncConfigurationPage Google connection', () => {
     vi.spyOn(window, 'open').mockReturnValue(popup)
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
 
-    const button = await screen.findByRole('button', { name: /Authenticate Gmail/i })
-    await waitFor(() => expect(button).toBeEnabled())
+    const button = await screen.findByRole('button', { name: t('emailSync.gmail.authenticate') })
     await user.click(button)
 
     await act(async () => {
       dispatchGoogleMessage(popup, { type: 'google-auth-success' })
     })
 
-    expect(await screen.findByText('Gmail is connected.')).toBeInTheDocument()
+    expect(await screen.findByText(t('emailSync.gmail.connected'))).toBeInTheDocument()
     expect(api.googleAuth.validateAuth).toHaveBeenCalledTimes(2)
   })
 
@@ -234,8 +311,7 @@ describe('EmailSyncConfigurationPage Google connection', () => {
     vi.spyOn(window, 'open').mockReturnValue(popup)
     const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
 
-    const button = await screen.findByRole('button', { name: /Authenticate Gmail/i })
-    await waitFor(() => expect(button).toBeEnabled())
+    const button = await screen.findByRole('button', { name: t('emailSync.gmail.authenticate') })
     await user.click(button)
 
     await act(async () => {
@@ -245,11 +321,25 @@ describe('EmailSyncConfigurationPage Google connection', () => {
     expect(toast.error).toHaveBeenCalledWith('Access denied')
   })
 
-  it('shows an error when the initial validation fails', async () => {
-    api.googleAuth.validateAuth.mockRejectedValue(new Error('network down'))
+  it('shows an error with retry when the connection check fails', async () => {
+    api.googleAuth.validateAuth
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(googleAuthResponse())
+    const { user } = renderWithProviders(<EmailSyncConfigurationPage />)
+
+    expect(await screen.findByText(t('emailSync.errors.loadGoogleAuth'))).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: t('common.retry') }))
+
+    expect(await screen.findByRole('button', { name: t('emailSync.gmail.authenticate') })).toBeEnabled()
+  })
+
+  it('explains when Google sign-in is unavailable and offers a retry', async () => {
+    api.googleAuth.validateAuth.mockResolvedValue(googleAuthResponse({ redirect_uri: '' }))
 
     renderWithProviders(<EmailSyncConfigurationPage />)
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('An unexpected error occurred'))
+    expect(await screen.findByText(t('emailSync.gmail.unavailable'))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: t('common.retry') })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: t('emailSync.gmail.authenticate') })).not.toBeInTheDocument()
   })
 })
