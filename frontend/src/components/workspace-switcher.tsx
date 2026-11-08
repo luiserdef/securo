@@ -46,6 +46,7 @@ import {
   ShieldCheck,
   Sparkles,
   Fingerprint,
+  Mail,
 } from 'lucide-react'
 import { CategoryIcon } from '@/components/category-icon'
 import {
@@ -272,6 +273,13 @@ export function WorkspaceSwitcher({
           >
             <Fingerprint size={14} />
             {t('auth.passkeysTitle')}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={() => navigate('/settings/email-sync-configuration')}
+            className="flex items-center gap-2"
+          >
+            <Mail size={14} />
+            Email Sync Configuration
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={onBackup}

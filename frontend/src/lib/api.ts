@@ -108,6 +108,7 @@ import type {
   ReconciliationRulePatch,
   ReconciliationSuggestion,
   ReconciliationHistoryEvent,
+  EmailSyncRule,
 } from '@/types'
 
 const api = axios.create({
@@ -2442,5 +2443,23 @@ export const googleAuth = {
   }> => {
     const { data } = await api.get('/connections/validate-google-auth')
     return data
+  },
+}
+
+export const emailSyncRules = {
+  list: async (): Promise<EmailSyncRule[]> => {
+    const { data } = await api.get('/email-sync-rules')
+    return data
+  },
+  create: async (rule: Pick<EmailSyncRule, 'account_id' | 'sender' | 'subject'>): Promise<EmailSyncRule> => {
+    const { data } = await api.post('/email-sync-rules', rule)
+    return data
+  },
+  update: async (id: string, rule: Pick<EmailSyncRule, 'account_id' | 'sender' | 'subject'>): Promise<EmailSyncRule> => {
+    const { data } = await api.patch(`/email-sync-rules/${id}`, rule)
+    return data
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/email-sync-rules/${id}`)
   },
 }

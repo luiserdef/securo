@@ -38,6 +38,17 @@ export interface PasskeyOptionsResponse {
   options: Record<string, unknown>
 }
 
+export interface EmailSyncRule {
+  id: string
+  user_id: string
+  workspace_id: string
+  account_id: string
+  sender: string
+  subject: string
+  created_at: string
+  updated_at: string
+}
+
 export interface AppSetting {
   key: string
   value: string

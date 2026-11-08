@@ -57,6 +57,7 @@ import {
   Shield,
   ShieldCheck,
   Fingerprint,
+  Mail,
 } from 'lucide-react'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { ChangePasswordDialog } from '@/components/change-password-dialog'
@@ -729,6 +730,13 @@ function UserMenu({
         >
           <Fingerprint size={14} />
           {t('auth.passkeysTitle')}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => nav('/settings/email-sync-configuration')}
+          className="flex items-center gap-2"
+        >
+          <Mail size={14} />
+          Email Sync Configuration
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={onBackup}
