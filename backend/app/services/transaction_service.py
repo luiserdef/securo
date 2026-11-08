@@ -46,7 +46,7 @@ from app.services.recurring_transaction_service import _advance_date
 #CUSTOM
 from app.providers.google_gmail import GmailMessagesData
 from app.models.auth_connections import AuthConnection
-from types import SimpleNamespace
+from app.models.email_sync_rule import EmailSyncRule
 from app.agents.services.crypto import decrypt, encrypt
 from datetime import date, datetime, timezone
 #END CUSTOM
@@ -2322,81 +2322,14 @@ async def get_credentials_provider(db: AsyncSession, user_id: uuid.UUID, provide
 async def sync_transactions_email(
     session: AsyncSession,
     user_id: uuid.UUID,
+    workspace_id: uuid.UUID | None = None,
     mode:Optional[str] ="web",
 )-> dict:
 
-    count = 0  
-    bankname= ""
-    email_transaction = []
-
-    emails_to_sync = [
-        {
-            "bank": "BG Main",
-            "user_id":"f4bce998-e9c9-4210-a809-786fcd30335a",
-            "workspace_id":"ba079886-880a-419e-9d63-ebd5746b6286",
-            "account_id": "3e63eecb-5f24-4dc8-8fba-2e2754a73e1b",
-            "sender": "mensajesyalertas@bgeneral.com",
-            "subject": "te transfirió",
-            "bodyContains": "te envió la siguiente transacción",
-            "type":"credit"
-        },
-        {
-            "bank": "BAC Smartcash",
-            "user_id":"f4bce998-e9c9-4210-a809-786fcd30335a",
-            "workspace_id":"ba079886-880a-419e-9d63-ebd5746b6286",
-            "account_id": "c617823c-ee1c-4f5c-93a6-9e6a5df830fc",
-            "sender": "notificacion_pa@pa.bac.net",
-            "subject": "Transaccion Realizada con su Tarjeta",
-            "bodyContains": "Se acaba de realizar una compra con tu tarjeta",
-            "type":"debit"
-        },
-        {
-            "bank": "BG Main",
-            "user_id":"f4bce998-e9c9-4210-a809-786fcd30335a",
-            "workspace_id":"ba079886-880a-419e-9d63-ebd5746b6286",
-            "account_id": "3e63eecb-5f24-4dc8-8fba-2e2754a73e1b",
-            "sender": "notificaciones@yappy.com.pa",
-            "subject": "Te enviaron por Yappy",
-            "bodyContains": "Te enviaron por Yappy",
-            "type":"credit"
-        },
-        {
-            "bank": "BG Main",
-            "user_id":"f4bce998-e9c9-4210-a809-786fcd30335a",
-            "workspace_id":"ba079886-880a-419e-9d63-ebd5746b6286",
-            "account_id": "3e63eecb-5f24-4dc8-8fba-2e2754a73e1b",
-            "sender": "notificaciones@yappy.com.pa",
-            "subject": "Enviaste un Yappy",
-            "bodyContains": "Enviaste por Yappy",
-            "type":"credit"
-        },
-        {
-            "bank": "BG Main",
-            "user_id":"f4bce998-e9c9-4210-a809-786fcd30335a",
-            "workspace_id":"ba079886-880a-419e-9d63-ebd5746b6286",
-            "account_id": "3e63eecb-5f24-4dc8-8fba-2e2754a73e1b",
-            "sender": "mensajesyalertas@bgeneral.com",
-            "subject": "Recarga de transporte",
-            "bodyContains": "Enviaste por Yappy",
-            "type":"debit"
-        },
-        {
-            "bank": "BG Main",
-            "user_id":"f4bce998-e9c9-4210-a809-786fcd30335a",
-            "workspace_id":"ba079886-880a-419e-9d63-ebd5746b6286",
-            "account_id": "3e63eecb-5f24-4dc8-8fba-2e2754a73e1b",
-            "sender": "notificaciones@yappy.com.pa",
-            "subject": "Pagaste por Yappy",
-            "bodyContains": "Pagaste por Yappy",
-            "type":"debit"
-        }
-    ]
-
-    # delete when model is created
-    emails_to_sync = [
-        SimpleNamespace(**email)
-        for email in emails_to_sync
-    ]
+    rules_query = select(EmailSyncRule).where(EmailSyncRule.user_id == user_id)
+    if workspace_id is not None:
+        rules_query = rules_query.where(EmailSyncRule.workspace_id == workspace_id)
+    emails_to_sync = (await session.execute(rules_query)).scalars().all()
 
     conn = await get_credentials_provider(session,user_id,"google-gmail")
 
@@ -2424,29 +2357,28 @@ async def sync_transactions_email(
             "last_sync_date": last_sync_date,
         }           
 
+    matched_emails = []
     for email_data in summary:
-        account_id_sync = None
         matched_config = None
 
         for email_config in emails_to_sync:
             if (email_config.subject.lower() in email_data["subject"].lower() 
                     and email_config.sender.lower() in email_data["sender"].lower()
                 ):
-                    account_id_sync = email_config.account_id
                     matched_config = email_config
                     break
-        if account_id_sync:
-            email_data["account_id"] = account_id_sync
+        if matched_config:
+            email_data["account_id"] = matched_config.account_id
             email_data["user_id"] = matched_config.user_id
             email_data["workspace_id"] = matched_config.workspace_id
 
             data = gmail.extract_transaction_data(email_data["raw_message"])
-            print(email_data["raw_message"])
             email_data["transaction_data"] = data
+            matched_emails.append(email_data)
 
     total_count = len(summary)
     success_count = 0
-    for transaction_email in summary:
+    for transaction_email in matched_emails:
         try:
             async with session.begin_nested():
                 transaction_data = transaction_email["transaction_data"]
@@ -2480,8 +2412,6 @@ async def sync_transactions_email(
     await session.commit() 
 
     last_sync_date = datetime.now(timezone.utc)
-    print("ultima fecha")
-    print(last_sync_date)
     conn.last_used_at = last_sync_date.replace(tzinfo=timezone.utc) if last_sync_date.tzinfo is None else last_sync_date
     await session.commit()
 

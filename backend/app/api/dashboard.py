@@ -110,7 +110,7 @@ async def create_transactions_emails(
 ):
     try:
         return await transaction_service.sync_transactions_email(
-            session, ctx.user_id,
+            session, ctx.user_id, ctx.workspace.id,
         )
     except ValueError as e:
         from fastapi import HTTPException, status
