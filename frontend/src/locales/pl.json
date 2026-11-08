@@ -133,7 +133,8 @@
     "documentation": "Dokumentacja",
     "collapseSidebar": "Zwiń pasek boczny",
     "expandSidebar": "Rozwiń pasek boczny",
-    "collections": "Kolekcje"
+    "collections": "Kolekcje",
+    "emailSync": "Synchronizacja e-maili"
   },
   "invoices": {
     "title": "Invoices",
@@ -3236,6 +3237,51 @@
       "invoicesHint": "Jak ustalamy, która płatność rozlicza którą fakturę.",
       "recurring": "Reguły Cyklicznych",
       "recurringHint": "Jak ustalamy, że obciążenie to rachunek, którego już oczekiwałeś."
+    }
+  },
+  "emailSync": {
+    "title": "Konfiguracja synchronizacji e-maili",
+    "section": "Ustawienia",
+    "readOnly": "Masz dostęp tylko do odczytu w tej przestrzeni roboczej.",
+    "gmail": {
+      "title": "Połączenie z Gmailem",
+      "checking": "Sprawdzanie połączenia z Gmailem…",
+      "connected": "Gmail jest połączony.",
+      "disconnected": "Połącz Gmaila przed synchronizacją e-maili transakcji.",
+      "authenticate": "Uwierzytelnij Gmaila",
+      "popupBlocked": "Zezwól na wyskakujące okna, aby zalogować się przez Google.",
+      "unavailable": "Logowanie przez Google jest niedostępne. Sprawdź konfigurację serwera i spróbuj ponownie.",
+      "failed": "Uwierzytelnianie Google nie powiodło się",
+      "lastSync": "Ostatnia synchronizacja: {{date}}",
+      "neverSynced": "Synchronizacja nie została jeszcze uruchomiona."
+    },
+    "rules": {
+      "title": "Reguły synchronizacji transakcji",
+      "description": "Dopasuj nadawcę i temat, a następnie zapisz transakcję na wybranym koncie.",
+      "account": "Konto",
+      "selectAccount": "Wybierz konto",
+      "sender": "Nadawca",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Temat",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Dodaj regułę",
+      "save": "Zapisz zmiany",
+      "edit": "Edytuj regułę",
+      "delete": "Usuń regułę",
+      "deleteTitle": "Usuń regułę synchronizacji",
+      "deleteDescription": "Usunąć regułę dla „{{subject}}”? Tej operacji nie można cofnąć.",
+      "empty": "Nie ma jeszcze reguł synchronizacji transakcji.",
+      "loading": "Ładowanie reguł…",
+      "unknownAccount": "Nieznane konto",
+      "created": "Utworzono regułę synchronizacji e-maili",
+      "updated": "Zaktualizowano regułę synchronizacji e-maili",
+      "deleted": "Usunięto regułę synchronizacji e-maili",
+      "incomplete": "Wybierz konto i podaj nadawcę oraz temat"
+    },
+    "errors": {
+      "loadRules": "Nie udało się załadować reguł synchronizacji.",
+      "loadAccounts": "Nie udało się załadować kont.",
+      "loadGoogleAuth": "Nie udało się sprawdzić połączenia z Gmailem."
     }
   }
 }

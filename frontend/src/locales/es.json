@@ -133,7 +133,8 @@
     "aiAgents": "Agentes IA",
     "documentation": "Documentación",
     "collapseSidebar": "Contraer barra lateral",
-    "expandSidebar": "Expandir barra lateral"
+    "expandSidebar": "Expandir barra lateral",
+    "emailSync": "Sincronización de correo"
   },
   "invoices": {
     "title": "Invoices",
@@ -849,9 +850,9 @@
     "sortHighest": "Mayor importe primero",
     "sortLowest": "Menor importe primero",
     "spendingByCategory": "Gastos por categoría",
-    "otherCategories": "Otros Gastos",  
+    "otherCategories": "Otros Gastos",
     "groupedView": "Agrupado",
-    "detailedView": "Detallado", 
+    "detailedView": "Detallado",
     "monthlyTrend": "Tendencia mensual",
     "budgetVsActual": "Presupuesto vs Real",
     "balanceFlow": "Evolución del saldo",
@@ -3128,6 +3129,51 @@
       "invoicesHint": "Cómo decidimos qué pago salda qué factura.",
       "recurring": "Reglas de Recurrentes",
       "recurringHint": "Cómo decidimos que un cargo es la cuenta que ya esperabas."
+    }
+  },
+  "emailSync": {
+    "title": "Configuración de sincronización de correo",
+    "section": "Ajustes",
+    "readOnly": "Tienes acceso de solo lectura a este espacio de trabajo.",
+    "gmail": {
+      "title": "Conexión con Gmail",
+      "checking": "Comprobando la conexión con Gmail…",
+      "connected": "Gmail está conectado.",
+      "disconnected": "Conecta Gmail antes de sincronizar correos de transacciones.",
+      "authenticate": "Autenticar Gmail",
+      "popupBlocked": "Permite las ventanas emergentes para iniciar sesión con Google.",
+      "unavailable": "El inicio de sesión con Google no está disponible. Revisa la configuración del servidor e inténtalo de nuevo.",
+      "failed": "La autenticación con Google falló",
+      "lastSync": "Última sincronización: {{date}}",
+      "neverSynced": "Todavía no se ha ejecutado ninguna sincronización."
+    },
+    "rules": {
+      "title": "Reglas de sincronización de transacciones",
+      "description": "Relaciona un remitente y un asunto, y guarda la transacción en la cuenta seleccionada.",
+      "account": "Cuenta",
+      "selectAccount": "Selecciona una cuenta",
+      "sender": "Remitente",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Asunto",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Añadir regla",
+      "save": "Guardar cambios",
+      "edit": "Editar regla",
+      "delete": "Eliminar regla",
+      "deleteTitle": "Eliminar regla de sincronización",
+      "deleteDescription": "¿Eliminar la regla de «{{subject}}»? Esta acción no se puede deshacer.",
+      "empty": "Aún no hay reglas de sincronización de transacciones.",
+      "loading": "Cargando reglas…",
+      "unknownAccount": "Cuenta desconocida",
+      "created": "Regla de sincronización de correo creada",
+      "updated": "Regla de sincronización de correo actualizada",
+      "deleted": "Regla de sincronización de correo eliminada",
+      "incomplete": "Selecciona una cuenta e introduce un remitente y un asunto"
+    },
+    "errors": {
+      "loadRules": "No se pudieron cargar las reglas de sincronización.",
+      "loadAccounts": "No se pudieron cargar las cuentas.",
+      "loadGoogleAuth": "No se pudo comprobar la conexión con Gmail."
     }
   }
 }

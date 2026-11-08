@@ -133,7 +133,8 @@
     "aiAgents": "Agents IA",
     "documentation": "Documentation",
     "collapseSidebar": "Réduire la barre latérale",
-    "expandSidebar": "Développer la barre latérale"
+    "expandSidebar": "Développer la barre latérale",
+    "emailSync": "Synchronisation des e-mails"
   },
   "invoices": {
     "title": "Invoices",
@@ -3128,6 +3129,51 @@
       "invoicesHint": "Comment nous décidons quel paiement règle quelle facture.",
       "recurring": "Règles Récurrentes",
       "recurringHint": "Comment nous décidons qu’un prélèvement est la facture que vous attendiez."
+    }
+  },
+  "emailSync": {
+    "title": "Configuration de la synchronisation des e-mails",
+    "section": "Paramètres",
+    "readOnly": "Vous avez un accès en lecture seule à cet espace de travail.",
+    "gmail": {
+      "title": "Connexion Gmail",
+      "checking": "Vérification de la connexion Gmail…",
+      "connected": "Gmail est connecté.",
+      "disconnected": "Connectez Gmail avant de synchroniser les e-mails de transactions.",
+      "authenticate": "Authentifier Gmail",
+      "popupBlocked": "Autorisez les fenêtres pop-up pour vous connecter avec Google.",
+      "unavailable": "La connexion avec Google n'est pas disponible. Vérifiez la configuration du serveur et réessayez.",
+      "failed": "Échec de l'authentification Google",
+      "lastSync": "Dernière synchronisation : {{date}}",
+      "neverSynced": "Aucune synchronisation n'a encore été exécutée."
+    },
+    "rules": {
+      "title": "Règles de synchronisation des transactions",
+      "description": "Associez un expéditeur et un objet, puis enregistrez la transaction dans le compte sélectionné.",
+      "account": "Compte",
+      "selectAccount": "Sélectionner un compte",
+      "sender": "Expéditeur",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Objet",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Ajouter une règle",
+      "save": "Enregistrer les modifications",
+      "edit": "Modifier la règle",
+      "delete": "Supprimer la règle",
+      "deleteTitle": "Supprimer la règle de synchronisation",
+      "deleteDescription": "Supprimer la règle de « {{subject}} » ? Cette action est irréversible.",
+      "empty": "Aucune règle de synchronisation de transactions pour le moment.",
+      "loading": "Chargement des règles…",
+      "unknownAccount": "Compte inconnu",
+      "created": "Règle de synchronisation d'e-mails créée",
+      "updated": "Règle de synchronisation d'e-mails mise à jour",
+      "deleted": "Règle de synchronisation d'e-mails supprimée",
+      "incomplete": "Sélectionnez un compte et saisissez un expéditeur et un objet"
+    },
+    "errors": {
+      "loadRules": "Impossible de charger les règles de synchronisation.",
+      "loadAccounts": "Impossible de charger les comptes.",
+      "loadGoogleAuth": "Impossible de vérifier la connexion Gmail."
     }
   }
 }

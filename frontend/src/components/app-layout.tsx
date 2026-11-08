@@ -736,7 +736,7 @@ function UserMenu({
           className="flex items-center gap-2"
         >
           <Mail size={14} />
-          Email Sync Configuration
+          {t('nav.emailSync')}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={onBackup}

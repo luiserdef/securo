@@ -133,7 +133,8 @@
     "aiAgents": "KI-Agenten",
     "documentation": "Dokumentation",
     "collapseSidebar": "Seitenleiste einklappen",
-    "expandSidebar": "Seitenleiste ausklappen"
+    "expandSidebar": "Seitenleiste ausklappen",
+    "emailSync": "E-Mail-Synchronisierung"
   },
   "invoices": {
     "title": "Invoices",
@@ -3125,6 +3126,51 @@
       "invoicesHint": "Wie wir entscheiden, welche Zahlung welche Rechnung begleicht.",
       "recurring": "Regeln für Wiederkehrendes",
       "recurringHint": "Wie wir entscheiden, dass eine Buchung die erwartete Rechnung ist."
+    }
+  },
+  "emailSync": {
+    "title": "E-Mail-Synchronisierung konfigurieren",
+    "section": "Einstellungen",
+    "readOnly": "Sie haben nur Lesezugriff auf diesen Arbeitsbereich.",
+    "gmail": {
+      "title": "Gmail-Verbindung",
+      "checking": "Gmail-Verbindung wird geprüft…",
+      "connected": "Gmail ist verbunden.",
+      "disconnected": "Verbinden Sie Gmail, bevor Sie Transaktions-E-Mails synchronisieren.",
+      "authenticate": "Gmail authentifizieren",
+      "popupBlocked": "Erlauben Sie Pop-ups, um sich mit Google anzumelden.",
+      "unavailable": "Die Google-Anmeldung ist nicht verfügbar. Prüfen Sie die Serverkonfiguration und versuchen Sie es erneut.",
+      "failed": "Google-Authentifizierung fehlgeschlagen",
+      "lastSync": "Letzte Synchronisierung: {{date}}",
+      "neverSynced": "Es wurde noch keine Synchronisierung ausgeführt."
+    },
+    "rules": {
+      "title": "Regeln zur Transaktionssynchronisierung",
+      "description": "Verknüpfen Sie Absender und Betreff und speichern Sie die Transaktion im ausgewählten Konto.",
+      "account": "Konto",
+      "selectAccount": "Konto auswählen",
+      "sender": "Absender",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Betreff",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Regel hinzufügen",
+      "save": "Änderungen speichern",
+      "edit": "Regel bearbeiten",
+      "delete": "Regel löschen",
+      "deleteTitle": "Synchronisierungsregel löschen",
+      "deleteDescription": "Die Regel für „{{subject}}“ löschen? Dies kann nicht rückgängig gemacht werden.",
+      "empty": "Noch keine Regeln zur Transaktionssynchronisierung.",
+      "loading": "Regeln werden geladen…",
+      "unknownAccount": "Unbekanntes Konto",
+      "created": "E-Mail-Synchronisierungsregel erstellt",
+      "updated": "E-Mail-Synchronisierungsregel aktualisiert",
+      "deleted": "E-Mail-Synchronisierungsregel gelöscht",
+      "incomplete": "Wählen Sie ein Konto und geben Sie Absender und Betreff ein"
+    },
+    "errors": {
+      "loadRules": "Synchronisierungsregeln konnten nicht geladen werden.",
+      "loadAccounts": "Konten konnten nicht geladen werden.",
+      "loadGoogleAuth": "Die Gmail-Verbindung konnte nicht geprüft werden."
     }
   }
 }

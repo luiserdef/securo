@@ -133,7 +133,8 @@
     "aiAgents": "AI एजेंट",
     "documentation": "दस्तावेज़",
     "collapseSidebar": "साइडबार छोटा करें",
-    "expandSidebar": "साइडबार बड़ा करें"
+    "expandSidebar": "साइडबार बड़ा करें",
+    "emailSync": "ईमेल सिंक"
   },
   "invoices": {
     "title": "इनवॉइस",
@@ -3124,6 +3125,51 @@
       "invoicesHint": "हम कैसे तय करते हैं कि कौन सा भुगतान कौन सा चालान चुकाता है।",
       "recurring": "आवर्ती नियम",
       "recurringHint": "हम कैसे तय करते हैं कि कोई शुल्क वही बिल है जिसकी आप पहले से अपेक्षा कर रहे थे।"
+    }
+  },
+  "emailSync": {
+    "title": "ईमेल सिंक कॉन्फ़िगरेशन",
+    "section": "सेटिंग्स",
+    "readOnly": "आपके पास इस कार्यक्षेत्र तक केवल पढ़ने की पहुँच है।",
+    "gmail": {
+      "title": "Gmail कनेक्शन",
+      "checking": "Gmail कनेक्शन जाँचा जा रहा है…",
+      "connected": "Gmail जुड़ा हुआ है।",
+      "disconnected": "लेन-देन ईमेल सिंक करने से पहले Gmail कनेक्ट करें।",
+      "authenticate": "Gmail प्रमाणित करें",
+      "popupBlocked": "Google से साइन इन करने के लिए पॉप-अप की अनुमति दें।",
+      "unavailable": "Google साइन-इन उपलब्ध नहीं है। सर्वर कॉन्फ़िगरेशन जाँचें और फिर से प्रयास करें।",
+      "failed": "Google प्रमाणीकरण विफल रहा",
+      "lastSync": "अंतिम सिंक: {{date}}",
+      "neverSynced": "अभी तक कोई सिंक नहीं चला है।"
+    },
+    "rules": {
+      "title": "लेन-देन सिंक नियम",
+      "description": "प्रेषक और विषय का मिलान करें, फिर चुने गए खाते में लेन-देन सहेजें।",
+      "account": "खाता",
+      "selectAccount": "खाता चुनें",
+      "sender": "प्रेषक",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "विषय",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "नियम जोड़ें",
+      "save": "परिवर्तन सहेजें",
+      "edit": "नियम संपादित करें",
+      "delete": "नियम हटाएँ",
+      "deleteTitle": "सिंक नियम हटाएँ",
+      "deleteDescription": "«{{subject}}» का नियम हटाएँ? यह कार्रवाई पूर्ववत नहीं की जा सकती।",
+      "empty": "अभी कोई लेन-देन सिंक नियम नहीं है।",
+      "loading": "नियम लोड हो रहे हैं…",
+      "unknownAccount": "अज्ञात खाता",
+      "created": "ईमेल सिंक नियम बनाया गया",
+      "updated": "ईमेल सिंक नियम अपडेट किया गया",
+      "deleted": "ईमेल सिंक नियम हटाया गया",
+      "incomplete": "खाता चुनें और प्रेषक तथा विषय दर्ज करें"
+    },
+    "errors": {
+      "loadRules": "सिंक नियम लोड नहीं हो सके।",
+      "loadAccounts": "खाते लोड नहीं हो सके।",
+      "loadGoogleAuth": "Gmail कनेक्शन जाँचा नहीं जा सका।"
     }
   }
 }

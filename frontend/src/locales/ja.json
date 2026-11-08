@@ -133,7 +133,8 @@
     "aiAgents": "AIエージェント",
     "documentation": "ドキュメント",
     "collapseSidebar": "サイドバーを折りたたむ",
-    "expandSidebar": "サイドバーを展開する"
+    "expandSidebar": "サイドバーを展開する",
+    "emailSync": "メール同期"
   },
   "invoices": {
     "title": "請求書",
@@ -3124,6 +3125,51 @@
       "invoicesHint": "どの入金がどの請求書を消し込むかを判断する方法。",
       "recurring": "定期のルール",
       "recurringHint": "ある引き落としが予定していた支払いだと判断する方法。"
+    }
+  },
+  "emailSync": {
+    "title": "メール同期の設定",
+    "section": "設定",
+    "readOnly": "このワークスペースへのアクセスは読み取り専用です。",
+    "gmail": {
+      "title": "Gmail の接続",
+      "checking": "Gmail の接続を確認しています…",
+      "connected": "Gmail は接続されています。",
+      "disconnected": "取引メールを同期する前に Gmail を接続してください。",
+      "authenticate": "Gmail を認証",
+      "popupBlocked": "Google でサインインするにはポップアップを許可してください。",
+      "unavailable": "Google サインインを利用できません。サーバー設定を確認して再試行してください。",
+      "failed": "Google 認証に失敗しました",
+      "lastSync": "最終同期: {{date}}",
+      "neverSynced": "まだ同期は実行されていません。"
+    },
+    "rules": {
+      "title": "取引同期ルール",
+      "description": "送信者と件名を照合し、取引を選択した口座に保存します。",
+      "account": "口座",
+      "selectAccount": "口座を選択",
+      "sender": "送信者",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "件名",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "ルールを追加",
+      "save": "変更を保存",
+      "edit": "ルールを編集",
+      "delete": "ルールを削除",
+      "deleteTitle": "同期ルールを削除",
+      "deleteDescription": "「{{subject}}」のルールを削除しますか？この操作は元に戻せません。",
+      "empty": "取引同期ルールはまだありません。",
+      "loading": "ルールを読み込み中…",
+      "unknownAccount": "不明な口座",
+      "created": "メール同期ルールを作成しました",
+      "updated": "メール同期ルールを更新しました",
+      "deleted": "メール同期ルールを削除しました",
+      "incomplete": "口座を選択し、送信者と件名を入力してください"
+    },
+    "errors": {
+      "loadRules": "同期ルールを読み込めませんでした。",
+      "loadAccounts": "口座を読み込めませんでした。",
+      "loadGoogleAuth": "Gmail の接続を確認できませんでした。"
     }
   }
 }

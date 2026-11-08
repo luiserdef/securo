@@ -133,7 +133,8 @@
     "aiAgents": "AI-ügynökök",
     "documentation": "Dokumentáció",
     "collapseSidebar": "Oldalsáv összecsukása",
-    "expandSidebar": "Oldalsáv kinyitása"
+    "expandSidebar": "Oldalsáv kinyitása",
+    "emailSync": "E-mail-szinkronizálás"
   },
   "invoices": {
     "title": "Számlázás",
@@ -3124,6 +3125,51 @@
       "invoicesHint": "Hogyan döntjük el, melyik fizetés melyik számlát egyenlíti ki.",
       "recurring": "Ismétlődési szabályok",
       "recurringHint": "Hogyan döntjük el, hogy egy terhelés az a számla, amelyre már számítottál."
+    }
+  },
+  "emailSync": {
+    "title": "E-mail-szinkronizálás beállítása",
+    "section": "Beállítások",
+    "readOnly": "Csak olvasási hozzáférése van ehhez a munkaterülethez.",
+    "gmail": {
+      "title": "Gmail-kapcsolat",
+      "checking": "Gmail-kapcsolat ellenőrzése…",
+      "connected": "A Gmail csatlakoztatva van.",
+      "disconnected": "A tranzakciós e-mailek szinkronizálása előtt csatlakoztassa a Gmailt.",
+      "authenticate": "Gmail hitelesítése",
+      "popupBlocked": "Engedélyezze a felugró ablakokat a Google-be való bejelentkezéshez.",
+      "unavailable": "A Google-be való bejelentkezés nem érhető el. Ellenőrizze a szerverkonfigurációt, és próbálja újra.",
+      "failed": "A Google-hitelesítés sikertelen",
+      "lastSync": "Utolsó szinkronizálás: {{date}}",
+      "neverSynced": "Még nem futott szinkronizálás."
+    },
+    "rules": {
+      "title": "Tranzakció-szinkronizálási szabályok",
+      "description": "Párosítson feladót és tárgyat, majd mentse a tranzakciót a kiválasztott számlára.",
+      "account": "Számla",
+      "selectAccount": "Válasszon számlát",
+      "sender": "Feladó",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Tárgy",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Szabály hozzáadása",
+      "save": "Módosítások mentése",
+      "edit": "Szabály szerkesztése",
+      "delete": "Szabály törlése",
+      "deleteTitle": "Szinkronizálási szabály törlése",
+      "deleteDescription": "Törli a(z) „{{subject}}” szabályt? Ez a művelet nem vonható vissza.",
+      "empty": "Még nincsenek tranzakció-szinkronizálási szabályok.",
+      "loading": "Szabályok betöltése…",
+      "unknownAccount": "Ismeretlen számla",
+      "created": "E-mail-szinkronizálási szabály létrehozva",
+      "updated": "E-mail-szinkronizálási szabály frissítve",
+      "deleted": "E-mail-szinkronizálási szabály törölve",
+      "incomplete": "Válasszon számlát, és adjon meg feladót és tárgyat"
+    },
+    "errors": {
+      "loadRules": "A szinkronizálási szabályokat nem sikerült betölteni.",
+      "loadAccounts": "A számlákat nem sikerült betölteni.",
+      "loadGoogleAuth": "A Gmail-kapcsolatot nem sikerült ellenőrizni."
     }
   }
 }

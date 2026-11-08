@@ -133,7 +133,8 @@
     "aiAgents": "Agentes de IA",
     "documentation": "Documentação",
     "collapseSidebar": "Recolher barra lateral",
-    "expandSidebar": "Expandir barra lateral"
+    "expandSidebar": "Expandir barra lateral",
+    "emailSync": "Sincronização de e-mail"
   },
   "invoices": {
     "title": "Cobranças",
@@ -3128,6 +3129,51 @@
       "invoicesHint": "Como decidimos qual pagamento liquida qual fatura.",
       "recurring": "Regras de Recorrentes",
       "recurringHint": "Como decidimos que uma cobrança é a conta que já esperava."
+    }
+  },
+  "emailSync": {
+    "title": "Configuração de sincronização de e-mail",
+    "section": "Definições",
+    "readOnly": "Tem acesso apenas de leitura a este espaço de trabalho.",
+    "gmail": {
+      "title": "Ligação ao Gmail",
+      "checking": "A verificar a ligação ao Gmail…",
+      "connected": "O Gmail está ligado.",
+      "disconnected": "Ligue o Gmail antes de sincronizar e-mails de transações.",
+      "authenticate": "Autenticar Gmail",
+      "popupBlocked": "Permita janelas pop-up para iniciar sessão com o Google.",
+      "unavailable": "O início de sessão com o Google não está disponível. Verifique a configuração do servidor e tente novamente.",
+      "failed": "A autenticação com o Google falhou",
+      "lastSync": "Última sincronização: {{date}}",
+      "neverSynced": "Ainda não foi executada nenhuma sincronização."
+    },
+    "rules": {
+      "title": "Regras de sincronização de transações",
+      "description": "Associe um remetente e um assunto e guarde a transação na conta selecionada.",
+      "account": "Conta",
+      "selectAccount": "Selecione uma conta",
+      "sender": "Remetente",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Assunto",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Adicionar regra",
+      "save": "Guardar alterações",
+      "edit": "Editar regra",
+      "delete": "Eliminar regra",
+      "deleteTitle": "Eliminar regra de sincronização",
+      "deleteDescription": "Eliminar a regra de \"{{subject}}\"? Esta ação não pode ser anulada.",
+      "empty": "Ainda não existem regras de sincronização de transações.",
+      "loading": "A carregar regras…",
+      "unknownAccount": "Conta desconhecida",
+      "created": "Regra de sincronização de e-mail criada",
+      "updated": "Regra de sincronização de e-mail atualizada",
+      "deleted": "Regra de sincronização de e-mail eliminada",
+      "incomplete": "Selecione uma conta e introduza um remetente e um assunto"
+    },
+    "errors": {
+      "loadRules": "Não foi possível carregar as regras de sincronização.",
+      "loadAccounts": "Não foi possível carregar as contas.",
+      "loadGoogleAuth": "Não foi possível verificar a ligação ao Gmail."
     }
   }
 }

@@ -133,7 +133,8 @@
     "aiAgents": "AI-agents",
     "documentation": "Documentatie",
     "collapseSidebar": "Zijbalk inklappen",
-    "expandSidebar": "Zijbalk uitklappen"
+    "expandSidebar": "Zijbalk uitklappen",
+    "emailSync": "E-mailsynchronisatie"
   },
   "invoices": {
     "title": "Invoices",
@@ -3126,6 +3127,51 @@
       "invoicesHint": "Hoe we bepalen welke betaling welke factuur voldoet.",
       "recurring": "Regels voor Terugkerend",
       "recurringHint": "Hoe we bepalen dat een afschrijving de rekening is die je al verwachtte."
+    }
+  },
+  "emailSync": {
+    "title": "E-mailsynchronisatie configureren",
+    "section": "Instellingen",
+    "readOnly": "Je hebt alleen-lezen toegang tot deze werkruimte.",
+    "gmail": {
+      "title": "Gmail-verbinding",
+      "checking": "Gmail-verbinding controleren…",
+      "connected": "Gmail is verbonden.",
+      "disconnected": "Verbind Gmail voordat je transactie-e-mails synchroniseert.",
+      "authenticate": "Gmail authenticeren",
+      "popupBlocked": "Sta pop-ups toe om in te loggen met Google.",
+      "unavailable": "Inloggen met Google is niet beschikbaar. Controleer de serverconfiguratie en probeer het opnieuw.",
+      "failed": "Google-authenticatie mislukt",
+      "lastSync": "Laatste synchronisatie: {{date}}",
+      "neverSynced": "Er is nog geen synchronisatie uitgevoerd."
+    },
+    "rules": {
+      "title": "Regels voor transactiesynchronisatie",
+      "description": "Koppel een afzender en onderwerp en sla de transactie op in de geselecteerde rekening.",
+      "account": "Rekening",
+      "selectAccount": "Selecteer een rekening",
+      "sender": "Afzender",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Onderwerp",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Regel toevoegen",
+      "save": "Wijzigingen opslaan",
+      "edit": "Regel bewerken",
+      "delete": "Regel verwijderen",
+      "deleteTitle": "Synchronisatieregel verwijderen",
+      "deleteDescription": "De regel voor \"{{subject}}\" verwijderen? Dit kan niet ongedaan worden gemaakt.",
+      "empty": "Er zijn nog geen regels voor transactiesynchronisatie.",
+      "loading": "Regels laden…",
+      "unknownAccount": "Onbekende rekening",
+      "created": "E-mailsynchronisatieregel aangemaakt",
+      "updated": "E-mailsynchronisatieregel bijgewerkt",
+      "deleted": "E-mailsynchronisatieregel verwijderd",
+      "incomplete": "Selecteer een rekening en voer een afzender en onderwerp in"
+    },
+    "errors": {
+      "loadRules": "Synchronisatieregels konden niet worden geladen.",
+      "loadAccounts": "Rekeningen konden niet worden geladen.",
+      "loadGoogleAuth": "De Gmail-verbinding kon niet worden gecontroleerd."
     }
   }
 }

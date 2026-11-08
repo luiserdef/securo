@@ -133,7 +133,8 @@
     "aiAgents": "AI Agents",
     "documentation": "Documentation",
     "collapseSidebar": "Collapse sidebar",
-    "expandSidebar": "Expand sidebar"
+    "expandSidebar": "Expand sidebar",
+    "emailSync": "Email Sync Configuration"
   },
   "invoices": {
     "title": "Invoices",
@@ -847,9 +848,9 @@
     "sortHighest": "Highest first",
     "sortLowest": "Lowest first",
     "spendingByCategory": "Spending by Category",
-    "otherCategories": "Other Categories", 
+    "otherCategories": "Other Categories",
     "groupedView": "Grouped",
-    "detailedView": "Detailed",            
+    "detailedView": "Detailed",
     "monthlyTrend": "Monthly Trend",
     "budgetVsActual": "Budget vs Actual",
     "balanceFlow": "Balance Evolution",
@@ -3124,6 +3125,51 @@
       "invoicesHint": "How we decide which payment settles which invoice.",
       "recurring": "Recurring rules",
       "recurringHint": "How we decide that a charge is the bill you were already expecting."
+    }
+  },
+  "emailSync": {
+    "title": "Email Sync Configuration",
+    "section": "Settings",
+    "readOnly": "You have read-only access to this workspace.",
+    "gmail": {
+      "title": "Gmail connection",
+      "checking": "Checking Gmail connection…",
+      "connected": "Gmail is connected.",
+      "disconnected": "Connect Gmail before synchronizing transaction emails.",
+      "authenticate": "Authenticate Gmail",
+      "popupBlocked": "Allow pop-ups to sign in with Google.",
+      "unavailable": "Google sign-in is not available. Check the server configuration and try again.",
+      "failed": "Google authentication failed",
+      "lastSync": "Last sync: {{date}}",
+      "neverSynced": "No sync has run yet."
+    },
+    "rules": {
+      "title": "Transaction Sync Rules",
+      "description": "Match a sender and subject, then save the transaction in the selected account.",
+      "account": "Account",
+      "selectAccount": "Select an account",
+      "sender": "Sender",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Subject",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Add rule",
+      "save": "Save changes",
+      "edit": "Edit rule",
+      "delete": "Delete rule",
+      "deleteTitle": "Delete sync rule",
+      "deleteDescription": "Delete the rule for \"{{subject}}\"? This cannot be undone.",
+      "empty": "No transaction sync rules yet.",
+      "loading": "Loading rules…",
+      "unknownAccount": "Unknown account",
+      "created": "Email sync rule created",
+      "updated": "Email sync rule updated",
+      "deleted": "Email sync rule deleted",
+      "incomplete": "Select an account and enter a sender and subject"
+    },
+    "errors": {
+      "loadRules": "Could not load sync rules.",
+      "loadAccounts": "Could not load accounts.",
+      "loadGoogleAuth": "Could not check the Gmail connection."
     }
   }
 }

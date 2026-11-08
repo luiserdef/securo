@@ -133,7 +133,8 @@
     "aiAgents": "AI agenti",
     "documentation": "Dokumentace",
     "collapseSidebar": "Sbalit boční panel",
-    "expandSidebar": "Rozbalit boční panel"
+    "expandSidebar": "Rozbalit boční panel",
+    "emailSync": "Synchronizace e-mailů"
   },
   "invoices": {
     "title": "Faktury",
@@ -3286,6 +3287,51 @@
       "invoicesHint": "Jak určujeme, která platba vyrovnává kterou fakturu.",
       "recurring": "Pravidla opakovaných plateb",
       "recurringHint": "Jak určujeme, že odepsaná částka je účet, který jste už očekávali."
+    }
+  },
+  "emailSync": {
+    "title": "Konfigurace synchronizace e-mailů",
+    "section": "Nastavení",
+    "readOnly": "V tomto pracovním prostoru máte přístup pouze pro čtení.",
+    "gmail": {
+      "title": "Připojení Gmailu",
+      "checking": "Kontrola připojení Gmailu…",
+      "connected": "Gmail je připojen.",
+      "disconnected": "Před synchronizací e-mailů transakcí připojte Gmail.",
+      "authenticate": "Ověřit Gmail",
+      "popupBlocked": "Povolte vyskakovací okna pro přihlášení přes Google.",
+      "unavailable": "Přihlášení přes Google není dostupné. Zkontrolujte konfiguraci serveru a zkuste to znovu.",
+      "failed": "Ověření Google se nezdařilo",
+      "lastSync": "Poslední synchronizace: {{date}}",
+      "neverSynced": "Synchronizace ještě neproběhla."
+    },
+    "rules": {
+      "title": "Pravidla synchronizace transakcí",
+      "description": "Spárujte odesílatele a předmět a uložte transakci do vybraného účtu.",
+      "account": "Účet",
+      "selectAccount": "Vyberte účet",
+      "sender": "Odesílatel",
+      "senderPlaceholder": "alerts@bank.com",
+      "subject": "Předmět",
+      "subjectPlaceholder": "Transaction notification",
+      "add": "Přidat pravidlo",
+      "save": "Uložit změny",
+      "edit": "Upravit pravidlo",
+      "delete": "Smazat pravidlo",
+      "deleteTitle": "Smazat pravidlo synchronizace",
+      "deleteDescription": "Smazat pravidlo pro „{{subject}}“? Tuto akci nelze vrátit zpět.",
+      "empty": "Zatím nejsou žádná pravidla synchronizace transakcí.",
+      "loading": "Načítání pravidel…",
+      "unknownAccount": "Neznámý účet",
+      "created": "Pravidlo synchronizace e-mailů vytvořeno",
+      "updated": "Pravidlo synchronizace e-mailů aktualizováno",
+      "deleted": "Pravidlo synchronizace e-mailů smazáno",
+      "incomplete": "Vyberte účet a zadejte odesílatele a předmět"
+    },
+    "errors": {
+      "loadRules": "Pravidla synchronizace se nepodařilo načíst.",
+      "loadAccounts": "Účty se nepodařilo načíst.",
+      "loadGoogleAuth": "Připojení Gmailu se nepodařilo zkontrolovat."
     }
   }
 }
