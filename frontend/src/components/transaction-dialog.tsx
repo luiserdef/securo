@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useId, useMemo, useRef, useContext } from 'react'
 import { getAccountLabel, getAccountName, sortAccountsByDisplayName } from '@/lib/account-utils'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
@@ -7,7 +7,9 @@ import { formatAmountInput, formatCurrency, parseAmountInput } from '@/lib/forma
 import { amountToCents, parseCents } from '@/lib/mortgage-split'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '@/contexts/auth-context'
-import { assets as assetsApi, currencies as currenciesApi, transactions as transactionsApi, settings as settingsApi, payees as payeesApi, rules as rulesApi, categories as categoriesApi, categoryGroups as categoryGroupsApi, mortgagePayments as mortgagePaymentsApi } from '@/lib/api'
+import { WorkspaceContext, useHasModule } from '@/contexts/workspace-context'
+import { CollectionFilterContext } from '@/contexts/collection-filter-context'
+import { accounts as accountsApi, assets as assetsApi, currencies as currenciesApi, transactions as transactionsApi, settings as settingsApi, payees as payeesApi, rules as rulesApi, categories as categoriesApi, categoryGroups as categoryGroupsApi, mortgagePayments as mortgagePaymentsApi } from '@/lib/api'
 import { localDateString } from '@/lib/date-utils'
 import { invalidateFinancialQueries } from '@/lib/invalidate-queries'
 import { extractApiError } from '@/lib/api-errors'
@@ -16,10 +18,13 @@ import { findCategoryReference, getRuleCategoryId } from '@/lib/category-referen
 import { flattenConditions, hasConditionGroups } from '@/lib/rule-conditions'
 import { cn, normalizeText } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { AccountIcon } from '@/components/account-icon'
 import { Input } from '@/components/ui/input'
 import { DescriptionInput } from '@/components/description-input'
 import { Label } from '@/components/ui/label'
 import { DatePickerInput } from '@/components/ui/date-picker-input'
+import { flagDuePresets } from '@/lib/transaction-flag'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/components/ui/command'
 import {
@@ -30,29 +35,56 @@ import {
   DialogTitle,
   DialogFooter,
 } from '@/components/ui/dialog'
-import { AlertTriangle, ChevronDown, ChevronLeft, Download, Eye, EyeClosed, Paperclip, Upload, X, FileText, Plus, Unlink, SlidersHorizontal, ListPlus, Check } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ChevronDown, ChevronLeft, Download, Eye, EyeClosed, Flag, Paperclip, Upload, X, FileText, Plus, Unlink, SlidersHorizontal, ListPlus, Check, CircleCheck, Pencil, Trash2, ScanText, Mail } from 'lucide-react'
+import { documentAi } from '@/lib/api'
+import { documentErrorMessage, errorFromResponse, isDocumentFile, isImageFile, useDocumentAiStatus } from '@/hooks/use-document-extraction'
+import type { DocumentExtraction } from '@/types'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { CategorySelect } from '@/components/category-select'
 import { PayeeSelect } from '@/components/payee-select'
+import { PayeeFormDialog } from '@/components/payee-form-dialog'
 import { RuleDialog, type RuleDialogInitialData } from '@/components/rule-dialog'
 import { TransactionAttachments } from '@/components/transaction-attachments'
 import type { AttachmentPreview } from '@/components/transaction-attachments'
-import { TransactionSplitsSection } from '@/components/transaction-splits-section'
-import { buildInstallmentSeriesInput, hasNonStatusChange, isManualInstallmentSeriesRow } from '@/lib/installment-series'
+import { TransactionSplitsSection, type TransactionSettleInput } from '@/components/transaction-splits-section'
+import { TransactionReimbursementsSection } from '@/components/transaction-reimbursements-section'
+import { TransactionAssetIncomeSection } from '@/components/asset-income'
+import { canLinkAsPayout } from '@/lib/asset-payout'
+import {
+  buildInstallmentSeriesInput,
+  hasNonStatusChange,
+  isManualInstallmentSeriesRow,
+} from '@/lib/installment-series'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
-import type { Transaction, RecurringTransaction, TransactionSplitsInput, TransactionEditPayload, InstallmentSeriesInput, TransactionApplyScope, CategoryGroup, Category, Rule, RuleCondition, RuleConditionNode } from '@/types'
+import type { Account, Transaction, RecurringTransaction, TransactionSplitsInput, TransactionEditPayload, InstallmentSeriesInput, TransactionApplyScope, CategoryGroup, Category, CategoryLineShareType, Rule, RuleCondition, RuleConditionNode, Payee } from '@/types'
+import { TransactionCategoryLinesSection } from '@/components/transaction-category-lines-section'
+import {
+  buildLinesPayload,
+  checkLines,
+  emptyRow,
+  rowCents,
+  rowsFromLines,
+  type CategoryLineRow,
+} from '@/lib/category-lines'
 import { toast } from 'sonner'
 
-export type SaveAction = 'save' | 'saveAndNew' | 'saveAndDuplicate'
+export type SaveAction = 'save' | 'saveAndNew' | 'saveAndDuplicate' | 'saveAndNext'
 
 export type TransactionSavePayload = TransactionEditPayload & {
   apply_to?: TransactionApplyScope
 }
+
+type TransactionAccount = Pick<Account, 'id' | 'name'> & Partial<Pick<Account,
+  'display_name' | 'masked_number' | 'institution_name' | 'institution_logo_url' | 'type' | 'currency' | 'secured_asset_id' | 'loan_kind' | 'connection_id'
+>>
+
+const originBadgeClass = 'max-w-full justify-start whitespace-normal bg-background ps-1 pe-2 text-[11px] font-normal'
 
 type PendingInstallmentEdit = {
   data: TransactionEditPayload
@@ -64,6 +96,31 @@ type PendingInstallmentEdit = {
 
 function isImageType(contentType: string): boolean {
   return contentType.startsWith('image/')
+}
+
+/** Whether two rows of the payee list are the same record, field by field.
+ *
+ * A payee carries no revision of its own, so a refetched row is told apart
+ * from the copy a save replaced by comparing what the record holds. Every
+ * field a member can change counts: a differing phone is a newer row, even
+ * when the name still reads the same. */
+function samePayee(a: Payee, b: Payee): boolean {
+  const fields = (p: Payee) => [
+    p.id,
+    p.name,
+    p.type,
+    p.notes,
+    p.email,
+    p.phone,
+    p.address,
+    p.website,
+    p.is_favorite,
+    p.transaction_count,
+    p.tax_ids.map((taxId) => `${taxId.kind}:${taxId.value}`).join('|'),
+  ]
+  const left = fields(a)
+  const right = fields(b)
+  return left.every((value, index) => value === right[index])
 }
 
 function canExtendRuleFromTransaction(rule: Rule): boolean {
@@ -107,25 +164,31 @@ export function TransactionDialog({
   onUnlinkTransfer,
   onIgnoreChanged,
   onCreateRule,
+  onMarkUnread,
+  markUnreadDisabled = false,
   loading,
   error,
   isSynced = false,
   duplicateDraft = null,
   formResetKey = 0,
   defaultAccountId,
+  hasNext = false,
 }: {
   open: boolean
   onClose: () => void
   transaction: Transaction | null
   categories: Category[]
   categoryGroups: CategoryGroup[]
-  accounts: { id: string; name: string; display_name?: string | null; type?: string; currency?: string; secured_asset_id?: string | null }[]
+  accounts: TransactionAccount[]
   recurringMatch?: RecurringTransaction
   onSave: (data: TransactionSavePayload, recurringData?: { frequency: string; end_date?: string }, installmentData?: InstallmentSeriesInput, pendingFiles?: File[], action?: SaveAction) => void
-  onDelete?: () => void
+  onDelete?: (applyTo: TransactionApplyScope) => void
   onUnlinkTransfer?: (pairId: string) => void
   onIgnoreChanged?: () => void
   onCreateRule?: (tx: Transaction) => void
+  /** Put the "new" marker back on the open row (issue #2039); hidden when absent. */
+  onMarkUnread?: () => void
+  markUnreadDisabled?: boolean
   loading: boolean
   error: string | null
   isSynced?: boolean
@@ -133,17 +196,32 @@ export function TransactionDialog({
   formResetKey?: number
   /** Account preselected when creating a new transaction. */
   defaultAccountId?: string
+  /** Offer "Save & next" (the `saveAndNext` action) when the host has another row queued. */
+  hasNext?: boolean
 }) {
   const { t } = useTranslation()
   const [preview, setPreview] = useState<AttachmentPreview | null>(null)
   const [pendingInstallmentEdit, setPendingInstallmentEdit] =
     useState<PendingInstallmentEdit | null>(null)
+  const [pendingInstallmentDelete, setPendingInstallmentDelete] = useState(false)
 
   const handlePreviewChange = useCallback((newPreview: AttachmentPreview | null) => {
     setPreview(newPreview)
   }, [])
 
-  if (!open && preview) setPreview(null)
+  if (!open) {
+    if (preview) setPreview(null)
+    if (pendingInstallmentEdit) setPendingInstallmentEdit(null)
+    if (pendingInstallmentDelete) setPendingInstallmentDelete(false)
+  }
+  // "Save & next" swaps the transaction under an open dialog; drop the last one's preview.
+  const [previewTxId, setPreviewTxId] = useState(transaction?.id)
+  if (transaction?.id !== previewTxId) {
+    setPreviewTxId(transaction?.id)
+    if (preview) setPreview(null)
+    if (pendingInstallmentEdit) setPendingInstallmentEdit(null)
+    if (pendingInstallmentDelete) setPendingInstallmentDelete(false)
+  }
   useEffect(() => () => {
     if (preview?.url) URL.revokeObjectURL(preview.url)
   }, [preview])
@@ -169,6 +247,7 @@ export function TransactionDialog({
 
   const handleClose = () => {
     setPendingInstallmentEdit(null)
+    setPendingInstallmentDelete(false)
     onClose()
   }
 
@@ -197,6 +276,22 @@ export function TransactionDialog({
     setPendingInstallmentEdit(null)
   }
 
+  const handleDelete = onDelete
+    ? () => {
+        if (transaction && isManualInstallmentSeriesRow(transaction)) {
+          setPendingInstallmentDelete(true)
+          return
+        }
+        onDelete('this')
+      }
+    : undefined
+
+  const submitInstallmentDelete = (scope: TransactionApplyScope) => {
+    if (!onDelete) return
+    onDelete(scope)
+    setPendingInstallmentDelete(false)
+  }
+
   return (
     <>
     <Dialog open={open} onOpenChange={handleClose}>
@@ -212,7 +307,7 @@ export function TransactionDialog({
           : 'flex flex-col min-h-0 flex-1'}>
           {/* Left column: form */}
           <div className={isEditing
-            ? 'flex flex-col min-w-0 min-h-0 flex-1 overflow-hidden sm:pr-6'
+            ? cn('flex flex-col min-w-0 min-h-0 flex-1', hasPreview && 'overflow-hidden sm:pe-6')
             : 'flex flex-col min-h-0 flex-1'}>
             <DialogHeader className="mb-4">
               <DialogTitle>
@@ -229,10 +324,12 @@ export function TransactionDialog({
               accounts={accounts}
               recurringMatch={recurringMatch}
               onSave={handleSave}
-              onDelete={onDelete}
+              onDelete={handleDelete}
               onUnlinkTransfer={onUnlinkTransfer}
               onIgnoreChanged={onIgnoreChanged}
               onCreateRule={onCreateRule}
+              onMarkUnread={onMarkUnread}
+              markUnreadDisabled={markUnreadDisabled}
               onCancel={handleClose}
               loading={loading}
               error={error}
@@ -240,14 +337,15 @@ export function TransactionDialog({
               onPreviewChange={handlePreviewChange}
               activePreviewId={preview?.attachmentId ?? null}
               hasPreview={hasPreview}
+              hasNext={hasNext}
             />
           </div>
 
           {/* Desktop: side panel */}
           <div
             className={cn(
-              'hidden sm:flex shrink-0 border-l flex-col overflow-hidden transition-[width] duration-300 ease-in-out',
-              hasPreview ? 'w-[420px]' : 'w-0 border-l-0'
+              'hidden sm:flex shrink-0 border-s flex-col overflow-hidden transition-[width] duration-300 ease-in-out',
+              hasPreview ? 'w-[420px]' : 'w-0 border-s-0'
             )}
           >
             {preview && (
@@ -267,7 +365,11 @@ export function TransactionDialog({
                         className="max-h-full max-w-full rounded object-contain"
                       />
                     </div>
-                  ) : null}
+                  ) : (
+                    <p className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+                      {t('transactions.attachmentNoPreview')}
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 px-4 py-3 border-t text-sm shrink-0">
                   <button
@@ -295,7 +397,7 @@ export function TransactionDialog({
 
         {/* Mobile: full-screen overlay */}
         {hasPreview && (
-          <div className="sm:hidden fixed inset-0 z-[100] bg-background flex flex-col animate-in slide-in-from-right duration-200">
+          <div className="sm:hidden fixed inset-0 z-[100] bg-background flex flex-col animate-in slide-in-from-right rtl:slide-in-from-left duration-200">
             <div className="flex-1 overflow-hidden">
               {preview.contentType === 'application/pdf' ? (
                 <iframe
@@ -311,7 +413,11 @@ export function TransactionDialog({
                     className="max-h-full max-w-full rounded object-contain"
                   />
                 </div>
-              ) : null}
+              ) : (
+                <p className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground">
+                  {t('transactions.attachmentNoPreview')}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 px-4 py-3 border-t text-sm shrink-0">
               <button
@@ -378,7 +484,119 @@ export function TransactionDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <Dialog
+      open={pendingInstallmentDelete}
+      onOpenChange={(scopeOpen) => {
+        if (!scopeOpen) setPendingInstallmentDelete(false)
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{t('transactions.installmentScopeTitle')}</DialogTitle>
+          <DialogDescription>
+            {t('transactions.installmentScopeDeleteDesc')}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="flex-col sm:flex-row sm:justify-end gap-2">
+          <Button
+            autoFocus
+            onClick={() => submitInstallmentDelete('this')}
+            disabled={loading}
+            className="justify-center"
+          >
+            {loading ? t('common.loading') : t('transactions.installmentScopeThis')}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => submitInstallmentDelete('future')}
+            disabled={loading}
+            className="justify-center"
+          >
+            {t('transactions.installmentScopeFuture')}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => submitInstallmentDelete('all')}
+            disabled={loading}
+            className="justify-center"
+          >
+            {t('transactions.installmentScopeAll')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     </>
+  )
+}
+
+/**
+ * Width a scroll region's vertical scrollbar takes from its content: 0 where
+ * scrollbars overlay the content (phones, macOS with a trackpad) or when
+ * nothing overflows. The observer fires when a classic bar appears or goes,
+ * since that changes the content box.
+ */
+function useScrollbarWidth() {
+  const ref = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => setWidth(Math.max(0, el.offsetWidth - el.clientWidth))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return [ref, width] as const
+}
+
+/**
+ * Icon-only footer action. The label names the action for screen readers and
+ * shows on hover; it already changes with the state ("Mark as unpaid"), so the
+ * button carries no aria-pressed, which would read as "Mark as unpaid, pressed".
+ */
+function FooterIconAction({
+  label,
+  hint,
+  active,
+  onClick,
+  disabled,
+  className,
+  children,
+}: {
+  label: string
+  hint?: string
+  active: boolean
+  onClick: () => void
+  disabled?: boolean
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={label}
+          onClick={onClick}
+          disabled={disabled}
+          className={cn(
+            'size-9 text-muted-foreground hover:text-foreground [&_svg]:size-[18px]',
+            active && 'bg-muted text-foreground',
+            className,
+          )}
+        >
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        <span className="font-medium">{label}</span>
+        {hint && <span className="block opacity-80">{hint}</span>}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -394,7 +612,9 @@ function TransactionForm({
   onDelete,
   onUnlinkTransfer,
   onIgnoreChanged,
-  onCreateRule,
+  onCreateRule: onCreateRuleProp,
+  onMarkUnread,
+  markUnreadDisabled,
   onCancel,
   loading,
   error,
@@ -402,19 +622,22 @@ function TransactionForm({
   onPreviewChange,
   activePreviewId,
   hasPreview,
+  hasNext,
 }: {
   transaction: Transaction | null
   duplicateDraft: TransactionEditPayload | null
   defaultAccountId?: string
   categories: Category[]
   categoryGroups: CategoryGroup[]
-  accounts: { id: string; name: string; display_name?: string | null; type?: string; currency?: string; secured_asset_id?: string | null }[]
+  accounts: TransactionAccount[]
   recurringMatch?: RecurringTransaction
   onSave: (data: TransactionEditPayload, recurringData?: { frequency: string; end_date?: string }, installmentData?: InstallmentSeriesInput, pendingFiles?: File[], action?: SaveAction) => void
   onDelete?: () => void
   onUnlinkTransfer?: (pairId: string) => void
   onIgnoreChanged?: () => void
   onCreateRule?: (tx: Transaction) => void
+  onMarkUnread?: () => void
+  markUnreadDisabled?: boolean
   onCancel: () => void
   loading: boolean
   error: string | null
@@ -422,8 +645,11 @@ function TransactionForm({
   onPreviewChange: (preview: AttachmentPreview | null) => void
   activePreviewId: string | null
   hasPreview: boolean
+  hasNext: boolean
 }) {
   const { t } = useTranslation()
+  const id = useId()
+  const [scrollRef, scrollbarWidth] = useScrollbarWidth()
   const queryClient = useQueryClient()
   const { user } = useAuth()
   const { privacyMode, MASK } = usePrivacyMode()
@@ -431,6 +657,15 @@ function TransactionForm({
   const dateLocale = useDateLocale()
   const displayLocale = useDisplayLocale()
   const sortedAccounts = useMemo(() => sortAccountsByDisplayName(accounts), [accounts])
+  const hasModule = useHasModule()
+  // Off the workspace's module list the payee routes answer 404, so the
+  // field is left out instead of offering a picker that cannot load or save.
+  const showPayees = hasModule('payees')
+  // Same for rules: with the module off the rule actions are not offered.
+  const onCreateRule = hasModule('rules') ? onCreateRuleProp : undefined
+  // And for recurring: with the module off its routes answer 404, so the
+  // form neither offers "Make recurring" nor sends a recurring entry.
+  const recurringOn = hasModule('recurring')
   const { data: supportedCurrencies } = useQuery({
     queryKey: ['currencies'],
     queryFn: currenciesApi.list,
@@ -439,8 +674,45 @@ function TransactionForm({
   const { data: payeesList } = useQuery({
     queryKey: ['payees'],
     queryFn: payeesApi.list,
+    enabled: showPayees,
   })
   const seed = transaction ?? duplicateDraft
+  const canWrite = useContext(WorkspaceContext)?.canWrite ?? false
+  // The payee form opened from here, and the record it just saved: the
+  // refetched list takes a moment to carry a payee created or edited here.
+  // The row the save replaced is kept too, to tell a refetched row apart from
+  // the stale copy the save already superseded.
+  const [payeeId, setPayeeId] = useState(seed?.payee_id ?? '')
+  const [payeeFormOpen, setPayeeFormOpen] = useState(false)
+  const [payeeFormTarget, setPayeeFormTarget] = useState<Payee | null>(null)
+  const [savedPayee, setSavedPayee] = useState<{ payee: Payee; replaced: Payee | null } | null>(null)
+  // The saved record stands in for the list only while the list's row is the
+  // copy the save replaced: an identical row is the stale one, so the
+  // refetch has not landed. Once the list carries anything else it is the
+  // server's answer — our own save, or another member's later change (a
+  // phone, say) — and substituting the saved copy forever would show their
+  // change as never made and write the old value back on the next edit. A
+  // payee the list does not carry yet stays appended, so a create whose
+  // refetch has not landed never flickers the selection to "no payee".
+  const selectablePayees = useMemo(() => {
+    const list = payeesList ?? []
+    if (!savedPayee) return list
+    const { payee, replaced } = savedPayee
+    const row = list.find((p) => p.id === payee.id)
+    if (!row) return [...list, payee]
+    return replaced && samePayee(row, replaced)
+      ? list.map((p) => (p.id === payee.id ? payee : p))
+      : list
+  }, [payeesList, savedPayee])
+  const selectedPayee = selectablePayees.find((p) => p.id === payeeId) ?? null
+  const { data: linkedCards = [] } = useQuery({
+    queryKey: ['accounts', transaction?.account_id, 'linked-cards'],
+    queryFn: () => accountsApi.linkedCards(transaction?.account_id ?? ''),
+    enabled: !!transaction?.account_id && !!transaction.card_masked_number,
+  })
+  const linkedCardLabel = linkedCards.find(
+    (card) => card.masked_number === transaction?.card_masked_number,
+  )?.label
   const [description, setDescription] = useState(seed?.description ?? '')
   // Amount fields hold display-locale strings (comma decimals on dot_comma),
   // so seeds from stored numbers go through formatAmountInput — a raw
@@ -449,6 +721,10 @@ function TransactionForm({
   const [amount, setAmount] = useState(
     seed?.amount != null ? formatAmountInput(seed.amount, displayLocale, 8) : ''
   )
+  // A typed amount that doesn't read under the workspace format was rejected
+  // with a bare "Error" toast (issue #1072). Point at the field instead.
+  const parsedAmount = parseAmountInput(amount, displayLocale)
+  const amountInvalid = !isSynced && amount !== '' && parsedAmount == null
   const [date, setDate] = useState(seed?.date ?? localDateString())
   const [type, setType] = useState<'debit' | 'credit'>(seed?.type ?? 'debit')
   const [status, setStatus] = useState<'posted' | 'pending'>(seed?.status ?? 'posted')
@@ -459,12 +735,14 @@ function TransactionForm({
       ?? userCurrency
   )
   const [categoryId, setCategoryId] = useState(seed?.category_id ?? '')
-  const [payeeId, setPayeeId] = useState(seed?.payee_id ?? '')
   const [accountId, setAccountId] = useState(seed?.account_id ?? defaultAccountId ?? '')
   const [notes, setNotes] = useState(seed?.notes ?? '')
   // Manual CC bucketing override (issue #92). Empty = auto. Visible only
   // when the selected account is a credit card.
   const [effectiveBillDate, setEffectiveBillDate] = useState(seed?.effective_bill_date ?? '')
+  const [reportingDateOverride, setReportingDateOverride] = useState(
+    seed?.reporting_date_override ?? '',
+  )
   const [convertedAmount, setConvertedAmount] = useState(
     seed?.amount_primary != null ? formatAmountInput(seed.amount_primary, displayLocale, 8) : ''
   )
@@ -474,6 +752,16 @@ function TransactionForm({
   const [hadInitialFx] = useState(
     !!transaction && (seed?.amount_primary != null || seed?.fx_rate_used != null)
   )
+  // Whether the user edited the conversion fields themselves. The fields are
+  // also filled from the row, and following the amount and the rate, so
+  // sending them back as they stand would freeze a derived figure as typed:
+  // a date move left the conversion on the old day's rate (#481), and an
+  // untouched echo rewrote the owner's stamp (#440). Only an edit counts.
+  const [conversionEdited, setConversionEdited] = useState(false)
+  // The amount and currency the dialog opened with. Changing either makes the
+  // shown conversion a new figure (the amount at the shown rate), so the save
+  // sends it: what is saved is what the dialog showed (#482).
+  const [initialMoney] = useState(() => ({ amount, currency, date }))
   const [isRecurring, setIsRecurring] = useState(false)
   const [frequency, setFrequency] = useState<RecurringTransaction['frequency']>('monthly')
   const [endDate, setEndDate] = useState('')
@@ -483,13 +771,19 @@ function TransactionForm({
   // the transaction's own amount and status.
   const [isInstallment, setIsInstallment] = useState(false)
   const [installmentCount, setInstallmentCount] = useState('2')
-  const [installmentFrequency, setInstallmentFrequency] = useState<RecurringTransaction['frequency']>('monthly')
+  const [installmentFrequency, setInstallmentFrequency] = useState<NonNullable<InstallmentSeriesInput['frequency']>>('monthly')
+  const [postAllInstallments, setPostAllInstallments] = useState(false)
   // Optional split-with-group payload. `null` = leave splits as-is on
   // update, or no splits on create. The dedicated section component
   // owns its own UI state and surfaces a normalized payload here.
   // Seeded from the transaction's existing splits so the edit dialog
   // round-trips them rather than appearing empty.
   const [splitsValid, setSplitsValid] = useState(true)
+  // A payback recorded from an incoming transaction (see TransactionSplitsSection).
+  // Undefined until the section reports one, so a section that never showed
+  // leaves the transaction's payback alone.
+  const [settle, setSettle] = useState<TransactionSettleInput | null | undefined>(undefined)
+  const singleGroupPayback = new Set((transaction?.settled_by ?? []).map((s) => s.group_id)).size <= 1
   const [splits, setSplits] = useState<TransactionSplitsInput | null>(() => {
     const existing = (seed as Transaction | null | undefined)?.splits
     if (!existing || existing.length === 0) return null
@@ -508,8 +802,51 @@ function TransactionForm({
     const existing = (seed as Transaction | null | undefined)?.splits
     return !!(existing && existing.length > 0)
   })
+  // Split across several categories (#425). `null` = one category (or none).
+  // Seeded from the transaction's lines, so editing round-trips them and
+  // duplicating a split row copies its parts.
+  const [lineRows, setLineRows] = useState<CategoryLineRow[] | null>(() => {
+    const source = seed as Transaction | null | undefined
+    if (!source?.has_category_lines || !source.category_lines?.length) return null
+    return rowsFromLines(source.category_lines, (v) => formatAmountInput(v, displayLocale))
+  })
+  const [lineShareType, setLineShareType] = useState<CategoryLineShareType>(
+    () => (seed as Transaction | null | undefined)?.category_lines?.[0]?.share_type ?? 'exact',
+  )
+  // Editing a row that was split: undoing it must be sent explicitly.
+  const [hadInitialLines] = useState<boolean>(
+    () => !!transaction?.has_category_lines && !!transaction.category_lines?.length,
+  )
+  const splitByCategory = lineRows !== null
+  // The parts as the dialog opened, to tell an edited split from a resend.
+  const initialLinesJson = useRef<string | null>(
+    lineRows ? JSON.stringify(buildLinesPayload(lineRows, lineShareType, displayLocale)) : null,
+  )
   const isCreating = !transaction
+  const selectedAccount = accounts.find(a => a.id === accountId)
+  const collections = useContext(CollectionFilterContext)?.collections
+  const accountCollections = transaction && accountId
+    ? collections?.filter((collection) => collection.account_ids.includes(accountId)) ?? []
+    : []
+  const sourceAccountId = isSynced ? transaction?.account_id : null
+  // The account list excludes closed accounts, but their transactions retain the link.
+  const { data: historicalAccount, isFetching: fetchingSourceAccount } = useQuery({
+    queryKey: ['accounts', sourceAccountId],
+    queryFn: () => accountsApi.get(sourceAccountId ?? ''),
+    enabled: !!sourceAccountId && !selectedAccount,
+  })
+  const sourceAccount = selectedAccount ?? historicalAccount
+  const isCreditCardSelected = selectedAccount?.type === 'credit_card'
+  const showReportingDateOverride =
+    isSynced && selectedAccount != null && !isCreditCardSelected
   const showConversion = currency !== userCurrency && !isSynced
+  // A row whose conversion came from a rate follows its date and amount: the
+  // server works it out again, so the dialog never sends it back, and after
+  // a new date or currency the old day's rate is not shown as if it held
+  // (#483). Editing the fields makes the figure the user's own.
+  const followsRate = !!transaction && !transaction.fx_typed && !conversionEdited
+  const conversionStale =
+    followsRate && (date !== initialMoney.date || currency !== initialMoney.currency)
   // Privacy mode hides monetary values across the app, but the edit modal
   // surfaced the raw amount anyway (issue #323). Only existing transactions
   // carry a value worth hiding — when creating, the user must see what they
@@ -521,6 +858,87 @@ function TransactionForm({
   const [pendingDragOver, setPendingDragOver] = useState(false)
   const pendingFileInputRef = useRef<HTMLInputElement>(null)
   const pendingActionRef = useRef<SaveAction>('save')
+
+  // Document reading (when an admin turned it on): a receipt or a PDF added while
+  // creating fills in the fields that are still empty. What the person typed
+  // is never replaced, and the temporary read is deleted once applied; the
+  // file itself is attached on save like any other.
+  const { enabled: documentAiEnabled, status: documentAiStatus } = useDocumentAiStatus()
+  const [readingFile, setReadingFile] = useState(false)
+  const formNow = useRef({ description, amount, date, categoryId })
+  formNow.current = { description, amount, date, categoryId }
+  const readCancelled = useRef(false)
+  useEffect(() => {
+    // Re-armed on every mount: StrictMode mounts twice, and a flag left set by
+    // the first cleanup would stop every read before it starts.
+    readCancelled.current = false
+    return () => { readCancelled.current = true }
+  }, [])
+  const canReadFile = (file: File) =>
+    documentAiEnabled && isCreating && !!documentAiStatus?.configured && isDocumentFile(file.name)
+    && !(isImageFile(file.name) && documentAiStatus?.vision === 'no')
+
+  const applyReadFile = (extraction: DocumentExtraction) => {
+    const receipt = extraction.receipt
+    if (!receipt) return
+    const now = formNow.current
+    const filled: string[] = []
+    if (!now.description.trim() && receipt.merchant) {
+      setDescription(receipt.merchant)
+      filled.push(t('transactions.description'))
+    }
+    if (!now.amount && receipt.total) {
+      // Money as printed on a receipt: always two decimals (35.70, not 35.7).
+      setAmount(formatAmountInput(Number(receipt.total), displayLocale, 2, 2))
+      setType(receipt.kind === 'refund' ? 'credit' : 'debit')
+      if (receipt.currency) setCurrency(receipt.currency)
+      filled.push(t('transactions.amount'))
+    }
+    // Today is the form's default, not a choice; another date someone picked is.
+    if (receipt.date && now.date === localDateString() && receipt.date !== now.date) {
+      setDate(receipt.date)
+      filled.push(t('transactions.date'))
+    }
+    if (!now.categoryId && extraction.suggested_category_id) {
+      setCategoryId(extraction.suggested_category_id)
+      filled.push(t('transactions.category'))
+    }
+    if (filled.length) toast.success(t('documentAi.fill.filled', { fields: filled.join(', ') }))
+    else toast.info(t('documentAi.fill.nothingNew'))
+  }
+
+  const readFile = async (file: File) => {
+    if (readingFile) return
+    setReadingFile(true)
+    try {
+      let extraction = await documentAi.upload(file, 'receipt')
+      for (let i = 0; i < 150 && (extraction.status === 'pending' || extraction.status === 'processing'); i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        if (readCancelled.current) break
+        extraction = await documentAi.get(extraction.id)
+      }
+      if (!readCancelled.current) {
+        if (extraction.status === 'done') applyReadFile(extraction)
+        else if (extraction.status === 'failed') toast.error(documentErrorMessage(t, extraction.error_code, extraction.error))
+      }
+      // The file is attached on save; the read was only for the fields.
+      documentAi.remove(extraction.id).catch(() => {})
+    } catch (error) {
+      if (!readCancelled.current) toast.error(errorFromResponse(t, error))
+    } finally {
+      if (!readCancelled.current) setReadingFile(false)
+    }
+  }
+
+  // A form still empty means the person started from the file: read it right
+  // away. Otherwise the button on the file does it, so attaching a proof never
+  // spends a paid model's tokens unasked.
+  const addPendingFilesAndRead = (files: FileList | File[]) => {
+    const list = Array.from(files)
+    addPendingFiles(list)
+    const first = list.find(canReadFile)
+    if (first && !formNow.current.description.trim() && !formNow.current.amount) void readFile(first)
+  }
   const formRef = useRef<HTMLFormElement>(null)
   const descriptionRef = useRef<HTMLTextAreaElement>(null)
 
@@ -535,10 +953,59 @@ function TransactionForm({
     el.style.height = `${el.scrollHeight + border}px`
   }, [description, isSynced])
   const [isIgnored, setIsIgnored] = useState(seed?.is_ignored ?? false)
+  const linesValid = !lineRows || checkLines(
+    lineRows, lineShareType, parseAmountInput(amount, displayLocale) ?? 0, displayLocale,
+  ).valid
+  // The backend refuses these anyway; hiding the action keeps the user from
+  // building a split that cannot be saved. A split among people and a split
+  // across categories are exclusive.
+  const canSplitByCategory =
+    !splits &&
+    !isIgnored &&
+    !transaction?.transfer_pair_id &&
+    !['settlement', 'opening_balance'].includes(seed?.source ?? '') &&
+    !seed?.external_id?.startsWith('bill_charge:')
+  const startCategorySplit = () => {
+    // The chosen category becomes the first part. Shares start empty, so the
+    // editor shows the whole amount as left to allocate. A recurring entry or
+    // an installment series carries the same parts to every occurrence.
+    const first = emptyRow()
+    first.categoryId = categoryId
+    setLineShareType('exact')
+    setLineRows([first, emptyRow()])
+    setCategoryId('')
+  }
+  const undoCategorySplit = () => {
+    // Same rule as the backend: the largest part's category stays.
+    let best: CategoryLineRow | null = null
+    for (const row of lineRows ?? []) {
+      if (!row.categoryId) continue
+      const value = lineShareType === 'exact'
+        ? rowCents(row.amount, displayLocale) ?? 0
+        : Number(row.percent.replace(',', '.')) || 0
+      const bestValue = !best ? -1 : lineShareType === 'exact'
+        ? rowCents(best.amount, displayLocale) ?? 0
+        : Number(best.percent.replace(',', '.')) || 0
+      if (value > bestValue) best = row
+    }
+    setCategoryId(best?.categoryId ?? '')
+    setLineRows(null)
+  }
   const [excludeFromReports, setExcludeFromReports] = useState(
     seed?.exclude_from_pnl ?? false,
   )
   const [togglingIgnore, setTogglingIgnore] = useState(false)
+  const [isFlagged, setIsFlagged] = useState(seed?.is_flagged ?? false)
+  const [togglingFlag, setTogglingFlag] = useState(false)
+  const [isPaid, setIsPaid] = useState(seed?.is_paid ?? false)
+  const [togglingPaid, setTogglingPaid] = useState(false)
+  const [flagDueDate, setFlagDueDate] = useState(seed?.flag_due_date ?? '')
+  const [flagNote, setFlagNote] = useState(seed?.flag_note ?? '')
+  const [savedFlagNote, setSavedFlagNote] = useState(seed?.flag_note ?? '')
+  const flagReminderRef = useRef<HTMLDivElement>(null)
+  // Flag and reminder saves can overlap (a note saved on blur as Unflag is
+  // clicked); only the latest one's answer is applied.
+  const flagRequestRef = useRef(0)
   const [recurringLinked, setRecurringLinked] = useState(seed?.recurring_transaction_id != null)
   const [unlinkingRecurring, setUnlinkingRecurring] = useState(false)
   const [addToRuleOpen, setAddToRuleOpen] = useState(false)
@@ -611,7 +1078,8 @@ function TransactionForm({
     mutationFn: (data: Partial<Rule>) => rulesApi.update(extendRuleTarget!.id, data),
     onSuccess: (updatedRule) => {
       const targetCategoryId = getRuleCategoryId(updatedRule)
-      if (targetCategoryId) setCategoryId(targetCategoryId)
+      // Rules never overwrite a split, so the form keeps its parts too.
+      if (targetCategoryId && !splitByCategory) setCategoryId(targetCategoryId)
       queryClient.invalidateQueries({ queryKey: ['rules'] })
       const applied = updatedRule.applied_count ?? 0
       if (applied > 0) {
@@ -643,6 +1111,77 @@ function TransactionForm({
       toast.error(t('common.error'))
     } finally {
       setTogglingIgnore(false)
+    }
+  }
+
+  // Like ignore, a flag acts at once and touches no other field, so it never
+  // saves a half-edited form along with it.
+  const handleToggleFlag = async () => {
+    if (!seed?.id || togglingFlag) return
+    setTogglingFlag(true)
+    try {
+      const request = ++flagRequestRef.current
+      const updated = await transactionsApi.update(seed.id, { is_flagged: !isFlagged })
+      if (request !== flagRequestRef.current) return
+      applyFlagResponse(updated)
+      // Bring the reminder fields into view: the footer is far from them.
+      if (updated.is_flagged) {
+        requestAnimationFrame(() => flagReminderRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }))
+      }
+      toast.success(updated.is_flagged
+        ? t('transactions.flagSuccess')
+        : t('transactions.unflagSuccess'))
+      // Not every opener passes onIgnoreChanged (Dashboard, Account Detail),
+      // so refresh the lists the row comes from here; the flag moves no money.
+      queryClient.invalidateQueries({ queryKey: ['transactions'] })
+      queryClient.invalidateQueries({ queryKey: ['drill-down'] })
+      onIgnoreChanged?.()
+    } catch {
+      toast.error(t('common.error'))
+    } finally {
+      setTogglingFlag(false)
+    }
+  }
+
+  // Paid or not is the user's mark and never waits for the form to be saved,
+  // so it goes out on its own like the flag (issue #15).
+  const handleTogglePaid = async () => {
+    if (!seed?.id || togglingPaid) return
+    setTogglingPaid(true)
+    try {
+      const updated = await transactionsApi.update(seed.id, { is_paid: !isPaid })
+      setIsPaid(updated.is_paid ?? false)
+      toast.success(updated.is_paid
+        ? t('transactions.paidSuccess')
+        : t('transactions.unpaidSuccess'))
+      queryClient.invalidateQueries({ queryKey: ['transactions'] })
+      queryClient.invalidateQueries({ queryKey: ['drill-down'] })
+    } catch {
+      toast.error(t('common.error'))
+    } finally {
+      setTogglingPaid(false)
+    }
+  }
+
+  function applyFlagResponse(updated: Transaction) {
+    setIsFlagged(updated.is_flagged ?? false)
+    setFlagDueDate(updated.flag_due_date ?? '')
+    setFlagNote(updated.flag_note ?? '')
+    setSavedFlagNote(updated.flag_note ?? '')
+  }
+
+  // The reminder saves on its own, like the flag, so it never carries a
+  // half-edited form along with it.
+  const saveFlagReminder = async (patch: { flag_due_date?: string | null; flag_note?: string | null }) => {
+    if (!seed?.id) return
+    try {
+      const request = ++flagRequestRef.current
+      const updated = await transactionsApi.update(seed.id, patch)
+      if (request === flagRequestRef.current) applyFlagResponse(updated)
+      queryClient.invalidateQueries({ queryKey: ['transactions'] })
+      queryClient.invalidateQueries({ queryKey: ['drill-down'] })
+    } catch {
+      toast.error(t('common.error'))
     }
   }
 
@@ -680,7 +1219,7 @@ function TransactionForm({
     staleTime: 5 * 60 * 1000,
     enabled: isCreating,
   })
-  const allowedExtensions = useMemo(() => attachmentSettings?.allowed_extensions ?? ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'pdf'], [attachmentSettings?.allowed_extensions])
+  const allowedExtensions = useMemo(() => attachmentSettings?.allowed_extensions ?? ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'pdf', 'xml', 'csv'], [attachmentSettings?.allowed_extensions])
   const maxFileSize = (attachmentSettings?.max_file_size_mb ?? 10) * 1024 * 1024
   const maxAttachments = attachmentSettings?.max_attachments_per_transaction ?? 10
 
@@ -696,7 +1235,7 @@ function TransactionForm({
         }
         const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : ''
         if (!allowedExtensions.includes(ext)) {
-          toast.error(t('transactions.attachmentTypeNotAllowed'))
+          toast.error(t('transactions.attachmentTypeNotAllowed', { types: allowedExtensions.join(', ') }))
           continue
         }
         if (file.size > maxFileSize) {
@@ -715,6 +1254,7 @@ function TransactionForm({
   }
 
   const handleConvertedAmountChange = (val: string) => {
+    setConversionEdited(true)
     setConvertedAmount(val)
     const numVal = parseAmountInput(val, displayLocale)
     const numAmount = parseAmountInput(amount, displayLocale)
@@ -727,6 +1267,7 @@ function TransactionForm({
   }
 
   const handleFxRateChange = (val: string) => {
+    setConversionEdited(true)
     setFxRate(val)
     const numRate = parseAmountInput(val, displayLocale)
     const numAmount = parseAmountInput(amount, displayLocale)
@@ -761,15 +1302,14 @@ function TransactionForm({
         e.preventDefault()
         const action = pendingActionRef.current
         pendingActionRef.current = 'save'
+        // Enter in a text field submits even while Save is disabled.
+        if (loading || !splitsValid || !linesValid) return
         // Amounts are typed under the display locale's separators (comma
         // decimals on dot_comma), so they must be read back the same way —
         // parseFloat would stop at the first comma and silently save the
-        // wrong value.
-        const parsedAmount = parseAmountInput(amount, displayLocale)
-        if (!isSynced && parsedAmount == null) {
-          toast.error(t('common.error'))
-          return
-        }
+        // wrong value. An unreadable amount already shows under the field
+        // (`amountInvalid`), so it blocks the save without a toast.
+        if (!isSynced && parsedAmount == null) return
         const fxFields: Partial<Transaction> = {}
         const parsedConverted = parseAmountInput(convertedAmount, displayLocale)
         const parsedFxRate = parseAmountInput(fxRate, displayLocale)
@@ -784,25 +1324,39 @@ function TransactionForm({
           toast.error(t('common.error'))
           return
         }
-        if (showConversion && parsedConverted != null) {
+        // The fields carry the row's own conversion and follow the amount,
+        // so sending them untouched is not a statement about the rate: a
+        // date move must let the server derive it again (#481), and an echo
+        // must not rewrite the owner's stamp (#440). A new amount or currency
+        // on a typed conversion is a new figure, shown at the shown rate, so
+        // it is sent (#482); a derived one is left to the server (#483). A
+        // new row is different too: a duplicate opens seeded from the
+        // previous payload, and the figures shown are the ones the user
+        // chose to copy.
+        const sendConversion =
+          isCreating ||
+          conversionEdited ||
+          (!followsRate &&
+            (parsedAmount !== parseAmountInput(initialMoney.amount, displayLocale) ||
+              currency !== initialMoney.currency))
+        if (showConversion && sendConversion && parsedConverted != null) {
           fxFields.amount_primary = parsedConverted
         }
-        if (showConversion && parsedFxRate != null) {
+        if (showConversion && sendConversion && parsedFxRate != null) {
           fxFields.fx_rate_used = parsedFxRate
         }
         if (showConversion && hadInitialFx && !convertedAmount && !fxRate) {
           fxFields.amount_primary = null
           fxFields.fx_rate_used = null
         }
-        // Active CC account ⇒ surface effective_bill_date in the payload
-        // (sent both for synced and manual edits since the user can hand-
-        // correct the bucketing on either; null clears the override back to
-        // auto bucketing).
-        const selectedAcc = accounts.find(a => a.id === accountId)
-        const isCcSelected = selectedAcc?.type === 'credit_card'
-        const overridePayload: Partial<Transaction> = isCcSelected
+        // Credit-card bill assignment and general period attribution are
+        // distinct controls. Synchronized non-card rows can move between
+        // report periods without changing their immutable bank date.
+        const overridePayload: Partial<Transaction> = isCreditCardSelected
           ? { effective_bill_date: effectiveBillDate || null }
-          : {}
+          : showReportingDateOverride
+            ? { reporting_date_override: reportingDateOverride || null }
+            : {}
         // Splits ride along on the same payload — the backend treats a
         // missing `splits` field as untouched and a present payload as
         // full replacement. To clear existing splits when the user
@@ -812,6 +1366,41 @@ function TransactionForm({
           : hadInitialSplits
             ? { splits: { share_type: 'equal', splits: [] } }
             : {}
+        // Category parts follow the same rule as `splits`: absent keeps them,
+        // a list replaces them, an empty list undoes the split. While split,
+        // the row has no category of its own.
+        // Parts are sent only when they changed (or the amount did): an edit
+        // to "this and future" installments would otherwise copy this row's
+        // split over siblings that have their own.
+        const builtLines = lineRows ? buildLinesPayload(lineRows, lineShareType, displayLocale) : null
+        const linesEdited =
+          !hadInitialLines ||
+          JSON.stringify(builtLines) !== initialLinesJson.current ||
+          (transaction != null && parsedAmount != null && Number(transaction.amount) !== parsedAmount)
+        const categoryLinesPayload: Pick<TransactionEditPayload, 'category_lines' | 'category_id'> = builtLines
+          ? linesEdited
+            ? { category_lines: builtLines, category_id: null }
+            : { category_id: null }
+          : hadInitialLines
+            ? { category_lines: { share_type: 'exact', lines: [] } }
+            : {}
+        // The payback goes with the save, like splits, and only when its group,
+        // payers or their amounts changed, so what is already recorded is kept.
+        // A new amount re-splits a payback that covered the whole transaction.
+        const before = transaction?.settled_by ?? []
+        // Per member, so two settlements from one payer read as their sum.
+        const paybackKey = (groupId: string | undefined, parts: { member_id: string; amount: number | string }[]) => {
+          const byMember = new Map<string, number>()
+          for (const p of parts) byMember.set(p.member_id, (byMember.get(p.member_id) ?? 0) + Number(p.amount))
+          return `${groupId}:${[...byMember].map(([id, a]) => `${id}=${a.toFixed(2)}`).sort().join()}`
+        }
+        const coveredWhole = Math.abs(before.reduce((sum, s) => sum + Number(s.amount), 0) - Number(transaction?.amount)) < 0.005
+        const paybackPayload: Pick<TransactionEditPayload, 'payback'> = settle !== undefined && !splitByCategory
+          && (paybackKey(before[0]?.group_id, before.map((s) => ({ member_id: s.from_member_id, amount: s.amount })))
+            !== paybackKey(settle?.group_id, settle?.payers ?? [])
+            || (!!settle && coveredWhole && parsedAmount != null && Number(transaction?.amount) !== parsedAmount))
+          ? { payback: settle ? { group_id: settle.group_id, to_member_id: settle.to_member_id, payers: settle.payers } : { payers: [] } }
+          : {}
         const pnlExclusionPayload = transaction
           ? { exclude_from_pnl: excludeFromReports }
           : {}
@@ -825,6 +1414,8 @@ function TransactionForm({
               ...pnlExclusionPayload,
               ...overridePayload,
               ...splitsPayload,
+              ...paybackPayload,
+              ...categoryLinesPayload,
             } as TransactionEditPayload
           : {
               description,
@@ -844,8 +1435,10 @@ function TransactionForm({
               ...fxFields,
               ...overridePayload,
               ...splitsPayload,
+              ...paybackPayload,
+              ...categoryLinesPayload,
             } as TransactionEditPayload
-        const recurringData = isCreating && isRecurring
+        const recurringData = isCreating && isRecurring && recurringOn
           ? { frequency, end_date: endDate || undefined }
           : undefined
         const installmentData = isCreating && isInstallment && !isSynced && parsedAmount != null
@@ -861,9 +1454,11 @@ function TransactionForm({
               notes,
               fxFields,
               splits,
+              categoryLines: lineRows ? buildLinesPayload(lineRows, lineShareType, displayLocale) : null,
               installmentCount,
               installmentFrequency,
               status,
+              installmentsStatus: postAllInstallments && !selectedAccount?.connection_id ? 'posted' : 'pending',
             })
           : undefined
         onSave(txData, recurringData, installmentData, isCreating && pendingFiles.length > 0 ? pendingFiles : undefined, action)
@@ -875,7 +1470,15 @@ function TransactionForm({
         hasPreview && 'mt-4'
       )}
     >
-      <div className="space-y-4 overflow-y-auto flex-1 min-h-0 pb-2 sm:pr-3">
+      {/* The scroll region reaches into the dialog's 24px end padding and gives
+          back whatever the scrollbar does not take, so the fields end on the
+          footer's line with a classic bar and with an overlay one (0px). */}
+      <div
+        ref={scrollRef}
+        data-testid="transaction-form-scroll"
+        style={{ '--scrollbar-w': `${scrollbarWidth}px` } as React.CSSProperties}
+        className="space-y-4 overflow-y-auto flex-1 min-h-0 pb-2 -me-6 pe-[max(0px,calc(1.5rem_-_var(--scrollbar-w)))] [scrollbar-width:thin]"
+      >
       {error && (
         <div className="p-3 text-sm text-destructive bg-destructive/10 rounded-md">
           {error}
@@ -888,8 +1491,8 @@ function TransactionForm({
       )}
       {!!transaction?.transfer_pair_id && (
         <div className="p-3 text-sm bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-800 rounded-md text-blue-700 dark:text-blue-300 space-y-2">
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1 min-w-0">
+          <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
+            <div className="space-y-1 min-w-0 w-full sm:w-auto">
               <p>{t('transactions.transferInfo')}</p>
               {transferPair && (() => {
                 const pairAccount = accounts.find(a => a.id === transferPair.account_id)
@@ -914,12 +1517,14 @@ function TransactionForm({
                     {' · '}
                     {new Date(transferPair.date + 'T00:00:00').toLocaleDateString(dateLocale)}
                     {' · '}
-                    {sign}
-                    {formatCurrency(
-                      Math.abs(Number(transferPair.amount)),
-                      transferPair.currency ?? undefined,
-                      displayLocale,
-                    )}
+                    <span dir="ltr">
+                      {sign}
+                      {formatCurrency(
+                        Math.abs(Number(transferPair.amount)),
+                        transferPair.currency ?? undefined,
+                        displayLocale,
+                      )}
+                    </span>
                   </p>
                 )
               })()}
@@ -939,13 +1544,23 @@ function TransactionForm({
                 {/* Confirms the unlink: dropping the pair link re-reports the
                     other leg, which changes reported totals (issue #1160). */}
                 <Dialog open={unlinkConfirmOpen} onOpenChange={setUnlinkConfirmOpen}>
-                  <DialogContent className="sm:max-w-md">
+                  <DialogContent
+                    className="sm:max-w-md"
+                    aria-describedby="unlink-transfer-confirm unlink-transfer-report-warning"
+                  >
                     <DialogHeader>
                       <DialogTitle>{t('transactions.unlinkTransfer')}</DialogTitle>
-                      <DialogDescription>
+                      <DialogDescription id="unlink-transfer-confirm">
                         {t('transactions.unlinkTransferConfirm')}
                       </DialogDescription>
                     </DialogHeader>
+                    <div
+                      id="unlink-transfer-report-warning"
+                      className="flex items-start gap-2 p-2 rounded-md bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400"
+                    >
+                      <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                      <span className="text-xs">{t('transactions.unlinkTransferReportWarning')}</span>
+                    </div>
                     <DialogFooter>
                       <Button type="button" variant="outline" onClick={() => setUnlinkConfirmOpen(false)}>
                         {t('common.cancel')}
@@ -974,7 +1589,7 @@ function TransactionForm({
         <div className="flex items-center gap-2 p-3 text-sm bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-800 rounded-md">
           <span>{t('transactions.recurringInfo', {
             frequency: t(`recurring.${recurringMatch.frequency}`),
-            next: new Date(recurringMatch.next_occurrence + 'T00:00:00').toLocaleDateString(dateLocale),
+            next: new Date((recurringMatch.next_due_date ?? recurringMatch.next_occurrence) + 'T00:00:00').toLocaleDateString(dateLocale),
           })}</span>
         </div>
       )}
@@ -994,10 +1609,59 @@ function TransactionForm({
           </Button>
         </div>
       )}
+      {(accountCollections.length > 0 || isSynced) && (
+        <dl className="space-y-2">
+          {accountCollections.length > 0 && (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+              <dt className="text-xs text-muted-foreground">{t('collections.title')}</dt>
+              <dd className="flex min-w-0 max-w-full flex-wrap gap-1.5">
+                {accountCollections.map((collection) => (
+                  <Badge key={collection.id} variant="outline" className={originBadgeClass}>
+                    <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: collection.color }} />
+                    <span className="min-w-0 wrap-anywhere">{collection.name}</span>
+                  </Badge>
+                ))}
+              </dd>
+            </div>
+          )}
+          {isSynced && (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+              <dt className="text-xs text-muted-foreground">{t('transactions.account')}</dt>
+              <Badge asChild variant="outline" className={originBadgeClass}>
+                <dd>
+                  {sourceAccount ? (
+                    <>
+                      <AccountIcon
+                        account={{ type: sourceAccount.type ?? 'other', institution_logo_url: sourceAccount.institution_logo_url }}
+                        size="xs"
+                        className="size-4 rounded-md"
+                      />
+                      <span className="min-w-0 wrap-anywhere">
+                        <span>{getAccountLabel(sourceAccount)}</span>
+                        {sourceAccount.institution_name && sourceAccount.institution_name !== getAccountName(sourceAccount) && (
+                          <>
+                            <span aria-hidden="true" className="text-muted-foreground"> · </span>
+                            <span className="text-muted-foreground">{sourceAccount.institution_name}</span>
+                          </>
+                        )}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="ms-1 text-muted-foreground">
+                      {t(fetchingSourceAccount ? 'common.loading' : 'accounts.notFound')}
+                    </span>
+                  )}
+                </dd>
+              </Badge>
+            </div>
+          )}
+        </dl>
+      )}
       <div className="space-y-2">
-        <Label>{t('transactions.description')}</Label>
+        <Label htmlFor={`${id}-description`}>{t('transactions.description')}</Label>
         {isSynced ? (
           <textarea
+            id={`${id}-description`}
             ref={descriptionRef}
             className="w-full border border-input rounded-md px-3 py-2 text-sm bg-card dark:bg-input/30 shadow-xs resize-none overflow-hidden outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-ring/30 focus-visible:ring-[2px]"
             value={description}
@@ -1014,12 +1678,13 @@ function TransactionForm({
           />
         ) : (
           <DescriptionInput
+            id={`${id}-description`}
             value={description}
             onChange={setDescription}
             // Prefill what was last filed under this description, without
             // overwriting anything the user already chose (issue #1127).
             onPick={(suggestion) => {
-              if (!categoryId && suggestion.category_id) setCategoryId(suggestion.category_id)
+              if (!categoryId && !splitByCategory && suggestion.category_id) setCategoryId(suggestion.category_id)
               if (!payeeId && suggestion.payee_id) setPayeeId(suggestion.payee_id)
             }}
             required
@@ -1047,11 +1712,18 @@ function TransactionForm({
         {isSynced && transaction?.payee && transaction.payee !== transaction.description && (
           <p className="text-xs text-muted-foreground">{transaction.payee}</p>
         )}
+        {/* The bank's own category label, untranslated. Rules match this exact
+            text, so the row shows it where the user edits the transaction. */}
+        {transaction?.provider_category && (
+          <p className="text-xs text-muted-foreground">
+            {t('transactions.providerCategory')}: {transaction.provider_category}
+          </p>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between min-h-5">
-            <Label>{t('transactions.amount')}</Label>
+            <Label htmlFor={`${id}-amount`}>{t('transactions.amount')}</Label>
             {canHideAmounts && (
               <button
                 type="button"
@@ -1066,6 +1738,7 @@ function TransactionForm({
           </div>
           {hideAmounts ? (
             <Input
+              id={`${id}-amount`}
               type="text"
               value={MASK}
               readOnly
@@ -1073,20 +1746,31 @@ function TransactionForm({
               className="bg-muted/40 text-muted-foreground cursor-default select-none"
             />
           ) : (
-            <Input
-              type="text"
-              inputMode="decimal"
-              value={amount}
-              onChange={(e) => handleAmountChange(e.target.value)}
-              required
-              disabled={isSynced}
-              className="bg-card"
-            />
+            <>
+              <Input
+                id={`${id}-amount`}
+                type="text"
+                inputMode="decimal"
+                value={amount}
+                onChange={(e) => handleAmountChange(e.target.value)}
+                required
+                disabled={isSynced}
+                aria-invalid={amountInvalid}
+                aria-describedby={amountInvalid ? 'transaction-amount-error' : undefined}
+                className="bg-card"
+              />
+              {amountInvalid && (
+                <p id="transaction-amount-error" role="alert" className="text-xs text-destructive">
+                  {t('common.invalidAmount', { example: formatAmountInput(1234.56, displayLocale) })}
+                </p>
+              )}
+            </>
           )}
         </div>
         <div className="space-y-2">
-          <Label>{t('transactions.currency')}</Label>
+          <Label htmlFor={`${id}-currency`}>{t('transactions.currency')}</Label>
           <select
+            id={`${id}-currency`}
             className="w-full border border-border rounded-md px-3 py-2 text-sm bg-card h-9 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
             value={currency}
             onChange={(e) => handleCurrencyChange(e.target.value)}
@@ -1100,8 +1784,10 @@ function TransactionForm({
       </div>
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         <div className="space-y-2">
-          <Label>{t('transactions.date')}</Label>
+          <Label htmlFor={`${id}-date`} id={`${id}-date-label`}>{isSynced ? t('transactions.bankDate') : t('transactions.date')}</Label>
           <DatePickerInput
+            id={`${id}-date`}
+            labelledBy={`${id}-date-label`}
             value={date}
             onChange={setDate}
             disabled={isSynced}
@@ -1109,8 +1795,9 @@ function TransactionForm({
           />
         </div>
         <div className="space-y-2">
-          <Label>{t('transactions.colStatus')}</Label>
+          <Label htmlFor="transaction-status">{t('transactions.colStatus')}</Label>
           <select
+            id="transaction-status"
             className="w-full border border-border rounded-md px-3 py-2 text-sm bg-card h-9 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
             value={status}
             onChange={(e) => setStatus(e.target.value as 'posted' | 'pending')}
@@ -1121,6 +1808,35 @@ function TransactionForm({
           </select>
         </div>
       </div>
+      {showReportingDateOverride && (
+        <div className="space-y-2">
+          <Label htmlFor={`${id}-reporting-date`} id={`${id}-reporting-date-label`}>{t('transactions.reportingDate')}</Label>
+          <div className="flex items-center gap-1">
+            <DatePickerInput
+              id={`${id}-reporting-date`}
+              labelledBy={`${id}-reporting-date-label`}
+              value={reportingDateOverride}
+              onChange={setReportingDateOverride}
+              placeholder={t('transactions.reportingDatePlaceholder')}
+              className="w-full justify-start"
+            />
+            {reportingDateOverride && (
+              <button
+                type="button"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors shrink-0"
+                onClick={() => setReportingDateOverride('')}
+                title={t('transactions.clearReportingDate')}
+                aria-label={t('transactions.clearReportingDate')}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t('transactions.reportingDateHint')}
+          </p>
+        </div>
+      )}
       {showConversion && (
         <div className="border border-border rounded-md p-3 space-y-2">
           {transaction?.fx_fallback && (
@@ -1131,13 +1847,14 @@ function TransactionForm({
           )}
           <div>
             <span className="text-sm font-medium">{t('transactions.conversion')}</span>
-            <span className="text-xs text-muted-foreground ml-2">({t('transactions.conversionHint')})</span>
+            <span className="text-xs text-muted-foreground ms-2">({t('transactions.conversionHint')})</span>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1">
-              <Label className="text-xs">{t('transactions.convertedAmount', { currency: userCurrency })}</Label>
+              <Label htmlFor={`${id}-converted-amount`} className="text-xs">{t('transactions.convertedAmount', { currency: userCurrency })}</Label>
               {hideAmounts ? (
                 <Input
+                  id={`${id}-converted-amount`}
                   type="text"
                   value={MASK}
                   readOnly
@@ -1146,9 +1863,10 @@ function TransactionForm({
                 />
               ) : (
                 <Input
+                  id={`${id}-converted-amount`}
                   type="text"
                   inputMode="decimal"
-                  value={convertedAmount}
+                  value={conversionStale ? '' : convertedAmount}
                   onChange={(e) => handleConvertedAmountChange(e.target.value)}
                   placeholder={t('transactions.autoCalculated')}
                   className="bg-card"
@@ -1156,11 +1874,12 @@ function TransactionForm({
               )}
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">{t('transactions.exchangeRate')}</Label>
+              <Label htmlFor={`${id}-exchange-rate`} className="text-xs">{t('transactions.exchangeRate')}</Label>
               <Input
+                id={`${id}-exchange-rate`}
                 type="text"
                 inputMode="decimal"
-                value={fxRate}
+                value={conversionStale ? '' : fxRate}
                 onChange={(e) => handleFxRateChange(e.target.value)}
                 placeholder={t('transactions.autoCalculated')}
                 className="bg-card"
@@ -1171,8 +1890,9 @@ function TransactionForm({
       )}
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-2">
-          <Label>{t('transactions.type')}</Label>
+          <Label htmlFor={`${id}-type`}>{t('transactions.type')}</Label>
           <select
+            id={`${id}-type`}
             className="w-full border border-border rounded-md px-3 py-2 text-sm bg-card disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
             value={type}
             onChange={(e) => setType(e.target.value as 'debit' | 'credit')}
@@ -1183,36 +1903,128 @@ function TransactionForm({
           </select>
         </div>
         <div className="space-y-2">
-          <Label>{t('transactions.category')}</Label>
-          <CategorySelect
-            value={categoryId}
-            onChange={setCategoryId}
-            categories={displayCategories}
-            groups={displayCategoryGroups}
-            currentCategory={seed?.category}
-            allowNone={true}
-            creatable
-            className="bg-card"
-          />
-        </div>
-      </div>
-      <div className={cn("grid gap-4", isSynced ? "grid-cols-1" : "grid-cols-2")}>
-        <div className="space-y-2">
-          <Label>{t('payees.payee')}</Label>
-          <PayeeSelect
-            value={payeeId}
-            onChange={setPayeeId}
-            payees={payeesList ?? []}
-            creatable
-          />
-          {isSynced && transaction?.payee && (
-            <p className="text-xs text-muted-foreground">{t('payees.rawPayee')}: {transaction.payee}</p>
+          <div className="flex items-center justify-between min-h-5">
+            <Label htmlFor={`${id}-category`} id={`${id}-category-label`}>{t('transactions.category')}</Label>
+            {canSplitByCategory && !splitByCategory && (
+              <button
+                type="button"
+                onClick={startCategorySplit}
+                className="text-xs text-primary hover:underline font-medium cursor-pointer"
+              >
+                {t('categoryLines.start')}
+              </button>
+            )}
+          </div>
+          {splitByCategory ? (
+            <div className="h-9 flex items-center px-3 rounded-md border border-dashed border-violet-300 dark:border-violet-800 text-sm text-violet-700 dark:text-violet-300">
+              {t('categoryLines.badge', { count: lineRows.length })}
+            </div>
+          ) : (
+            <CategorySelect
+              id={`${id}-category`}
+              labelledBy={`${id}-category-label`}
+              value={categoryId}
+              onChange={setCategoryId}
+              categories={displayCategories}
+              groups={displayCategoryGroups}
+              currentCategory={seed?.category}
+              allowNone={true}
+              creatable
+              className="bg-card"
+            />
           )}
         </div>
+      </div>
+      {transaction?.card_masked_number && (
+        <div className="space-y-2">
+          {/* Not a <label>: the value below is text, there is no field to name. */}
+          <span className="text-sm font-medium">{t('transactions.card')}</span>
+          {/* Read-only text rather than a disabled input, so a long label
+              wraps and never pushes the ending out of view. */}
+          <div className="flex min-h-9 items-center gap-2 rounded-md border border-input bg-muted/40 px-3 py-1.5 text-sm text-muted-foreground">
+            {linkedCardLabel && <span className="min-w-0 break-words">{linkedCardLabel}</span>}
+            {linkedCardLabel && <span aria-hidden="true">·</span>}
+            <span className="shrink-0 tabular-nums">•••• {transaction.card_masked_number}</span>
+          </div>
+        </div>
+      )}
+      {splitByCategory && (
+        <TransactionCategoryLinesSection
+          amount={parseAmountInput(amount, displayLocale) ?? 0}
+          currency={currency}
+          rows={lineRows}
+          shareType={lineShareType}
+          onChange={(rows, shareType) => {
+            setLineRows(rows)
+            setLineShareType(shareType)
+          }}
+          onUndo={undoCategorySplit}
+          categories={displayCategories}
+          groups={displayCategoryGroups}
+          hideAmounts={hideAmounts}
+        />
+      )}
+      <div className={cn("grid gap-4", isSynced || !showPayees ? "grid-cols-1" : "grid-cols-2")}>
+        {showPayees && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor={`${id}-payee`} id={`${id}-payee-label`}>{t('payees.payee')}</Label>
+              {/* Creating and editing the record without leaving the form
+                  (#1069): the payees page owns the full form, so it is the
+                  same one, opened on this transaction's payee. */}
+              {canWrite && (
+                <div className="flex items-center gap-0.5">
+                  {selectedPayee && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-7"
+                      aria-label={t('payees.edit')}
+                      title={t('payees.edit')}
+                      onClick={() => {
+                        setPayeeFormTarget(selectedPayee)
+                        setPayeeFormOpen(true)
+                      }}
+                    >
+                      <Pencil size={13} />
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-7"
+                    aria-label={t('payees.add')}
+                    title={t('payees.add')}
+                    onClick={() => {
+                      setPayeeFormTarget(null)
+                      setPayeeFormOpen(true)
+                    }}
+                  >
+                    <Plus size={13} />
+                  </Button>
+                </div>
+              )}
+            </div>
+            <PayeeSelect
+              id={`${id}-payee`}
+              labelledBy={`${id}-payee-label`}
+              value={payeeId}
+              onChange={setPayeeId}
+              payees={selectablePayees}
+              creatable
+            />
+            {isSynced && transaction?.payee && (
+              <p className="text-xs text-muted-foreground">{t('payees.rawPayee')}: {transaction.payee}</p>
+            )}
+          </div>
+        )}
         {!isSynced && (
           <div className="space-y-2">
-            <Label>{t('transactions.account')}</Label>
+            <Label htmlFor={`${id}-account`}>{t('transactions.account')}</Label>
             <select
+              id={`${id}-account`}
               className="w-full border border-border rounded-md px-3 py-2 text-sm bg-card focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
               value={accountId}
               onChange={(e) => setAccountId(e.target.value)}
@@ -1227,9 +2039,83 @@ function TransactionForm({
         )}
       </div>
 
+      {seed?.id && isFlagged && (
+        <div
+          ref={flagReminderRef}
+          className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/[0.04] p-3"
+          data-testid="flag-reminder"
+        >
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Flag size={14} className="fill-current text-amber-600 dark:text-amber-400" />
+            {t('transactions.flagReminder')}
+            <span className="text-xs font-normal text-muted-foreground">{t('transactions.flagReminderHint')}</span>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor={`${id}-flag-due-date`} id={`${id}-flag-due-date-label`} className="text-xs">{t('transactions.flagRemindOn')}</Label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {flagDuePresets().map((preset) => (
+                <Button
+                  key={preset.key}
+                  type="button"
+                  size="sm"
+                  variant={flagDueDate === preset.date ? 'secondary' : 'outline'}
+                  className="h-8 text-xs"
+                  onClick={() => saveFlagReminder({ flag_due_date: preset.date })}
+                >
+                  {t(`transactions.flagPreset.${preset.key}`)}
+                </Button>
+              ))}
+              <div className="flex min-w-[150px] flex-1 items-center gap-1">
+                <DatePickerInput
+                  id={`${id}-flag-due-date`}
+                  labelledBy={`${id}-flag-due-date-label`}
+                  value={flagDueDate}
+                  onChange={(value) => saveFlagReminder({ flag_due_date: value || null })}
+                  placeholder={t('transactions.flagPickDate')}
+                  className="h-8 w-full justify-start text-xs"
+                />
+                {flagDueDate && (
+                  <button
+                    type="button"
+                    className="h-8 w-8 inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => saveFlagReminder({ flag_due_date: null })}
+                    title={t('transactions.flagClearDate')}
+                    aria-label={t('transactions.flagClearDate')}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="flag-note" className="text-xs">{t('transactions.flagNote')}</Label>
+            <Input
+              id="flag-note"
+              value={flagNote}
+              maxLength={500}
+              onChange={(e) => setFlagNote(e.target.value)}
+              onBlur={() => {
+                if (flagNote.trim() !== savedFlagNote.trim()) saveFlagReminder({ flag_note: flagNote })
+              }}
+              onKeyDown={(e) => {
+                // Enter saves the note instead of submitting the whole form.
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  e.currentTarget.blur()
+                }
+              }}
+              placeholder={t('transactions.flagNotePlaceholder')}
+              className="h-8 text-sm"
+            />
+          </div>
+        </div>
+      )}
+
       <div className="space-y-2">
-        <Label>{t('transactions.notes')} <span className="text-muted-foreground font-normal text-xs">({t('transactions.notesHint')})</span></Label>
+        <Label htmlFor={`${id}-notes`}>{t('transactions.notes')} <span className="text-muted-foreground font-normal text-xs">({t('transactions.notesHint')})</span></Label>
         <textarea
+          id={`${id}-notes`}
           className="w-full border border-input rounded-md px-3 py-2 text-sm bg-card resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-0"
           rows={2}
           value={notes}
@@ -1239,8 +2125,9 @@ function TransactionForm({
       </div>
 
       {transaction && (
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3">
+        <label htmlFor={`${id}-exclude-from-reports`} className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3">
           <input
+            id={`${id}-exclude-from-reports`}
             type="checkbox"
             className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
             checked={excludeFromReports}
@@ -1261,12 +2148,9 @@ function TransactionForm({
           input = use auto bucketing (Pluggy bill_id when available, cycle
           math otherwise). Setting the date forces this tx into the bill
           whose due_date matches. */}
-      {(() => {
-        const selectedAcc = accounts.find(a => a.id === accountId)
-        if (selectedAcc?.type !== 'credit_card') return null
-        return (
+      {isCreditCardSelected && (
           <div className="space-y-2">
-            <Label>
+            <Label htmlFor={`${id}-effective-bill-date`} id={`${id}-effective-bill-date-label`}>
               {t('transactions.effectiveBillDate', 'Effective bill date')}{' '}
               <span className="text-muted-foreground font-normal text-xs">
                 ({t('transactions.effectiveBillDateHint', 'manual, overrides the automatic cycle')})
@@ -1274,6 +2158,8 @@ function TransactionForm({
             </Label>
             <div className="inline-flex items-center gap-1">
               <DatePickerInput
+                id={`${id}-effective-bill-date`}
+                labelledBy={`${id}-effective-bill-date-label`}
                 value={effectiveBillDate}
                 onChange={setEffectiveBillDate}
                 placeholder={t('transactions.effectiveBillDatePlaceholder', 'Bill due date (optional)')}
@@ -1290,25 +2176,45 @@ function TransactionForm({
               )}
             </div>
           </div>
-        )
-      })()}
+      )}
 
       {/* A settlement-sourced transaction *is* the movement clearing a
           group debt; splitting it would create circular accounting
           (the share would settle a debt that this debit is already
           settling). Hide the section entirely in that case. */}
-      {transaction?.source !== 'settlement' && (
+      {/* The split reads and saves groups, so it needs that module. */}
+      {transaction?.source !== 'settlement' && !splitByCategory && hasModule('split_groups') && (
         <TransactionSplitsSection
           amount={parseAmountInput(amount, displayLocale) ?? 0}
           currency={currency}
           value={splits}
           onChange={setSplits}
           onValidityChange={setSplitsValid}
+          // A payback spread over several groups is managed from the group pages.
+          settledBy={singleGroupPayback ? transaction?.settled_by : undefined}
+          onSettle={transaction?.type === 'credit' && singleGroupPayback ? setSettle : undefined}
         />
       )}
 
-      {!isCreating && transaction?.type === 'debit' && transaction.status === 'posted' && !transaction.is_ignored && !transaction.transfer_pair_id && !transaction.category?.is_ignored && Number(transaction.amount) > 0 && accounts.find(a => a.id === transaction.account_id)?.type !== 'loan' && accounts.some(a => a.type === 'loan' && a.secured_asset_id) && (
+      {!isCreating && !splitByCategory && !transaction?.has_category_lines && transaction?.type === 'debit' && transaction.status === 'posted' && !transaction.is_ignored && !transaction.transfer_pair_id && !transaction.category?.is_ignored && Number(transaction.amount) > 0 && accounts.find(a => a.id === transaction.account_id)?.type !== 'loan' && accounts.some(a => a.type === 'loan' && Boolean(transaction.currency) && a.currency === transaction.currency) && (
         <MortgagePaymentEditor transaction={transaction} accounts={accounts} />
+      )}
+
+      {/* Rows reports already leave out, or net another way (settlements,
+          splits among people), cannot be linked. Nor can a transfer, which
+          the section says itself. */}
+      {!isCreating && transaction && !transaction.is_shared
+        && !transaction.is_ignored && !transaction.exclude_from_pnl
+        && transaction.source !== 'settlement' && transaction.source !== 'opening_balance'
+        && !splits?.splits.length && (
+        <TransactionReimbursementsSection transaction={transaction} accounts={accounts} hideAmounts={hideAmounts} />
+      )}
+
+      {/* A payout comes in as a credit the server would accept (#2457);
+          existing links stay visible so they can be edited or removed. */}
+      {!isCreating && transaction && hasModule('assets')
+        && (canLinkAsPayout(transaction) || (transaction.asset_links?.length ?? 0) > 0) && (
+        <TransactionAssetIncomeSection transaction={transaction} />
       )}
 
       {!isCreating && transaction ? (
@@ -1326,9 +2232,12 @@ function TransactionForm({
           fileInputRef={pendingFileInputRef}
           onDragOver={() => setPendingDragOver(true)}
           onDragLeave={() => setPendingDragOver(false)}
-          onDrop={(e) => { e.preventDefault(); setPendingDragOver(false); if (e.dataTransfer.files?.length) addPendingFiles(e.dataTransfer.files) }}
-          onFileChange={(e) => { if (e.target.files?.length) { addPendingFiles(e.target.files); e.target.value = '' } }}
+          onDrop={(e) => { e.preventDefault(); setPendingDragOver(false); if (e.dataTransfer.files?.length) addPendingFilesAndRead(e.dataTransfer.files) }}
+          onFileChange={(e) => { if (e.target.files?.length) { addPendingFilesAndRead(e.target.files); e.target.value = '' } }}
           onRemove={removePendingFile}
+          canRead={canReadFile}
+          onRead={(file) => void readFile(file)}
+          reading={readingFile}
         />
       )}
 
@@ -1338,20 +2247,24 @@ function TransactionForm({
       {isCreating && !isSynced && (
         <div className="space-y-3 border rounded-md p-3">
           <div className="flex items-center gap-6">
-            <label className="flex items-center gap-2 cursor-pointer">
+            {recurringOn && (
+              <label htmlFor={`${id}-recurring`} className="flex items-center gap-2 cursor-pointer">
+                <input
+                  id={`${id}-recurring`}
+                  type="checkbox"
+                  checked={isRecurring}
+                  onChange={(e) => {
+                    setIsRecurring(e.target.checked)
+                    if (e.target.checked) setIsInstallment(false)
+                  }}
+                  className="rounded border-gray-300"
+                />
+                <span className="text-sm font-medium">{t('transactions.makeRecurring')}</span>
+              </label>
+            )}
+            <label htmlFor={`${id}-installment`} className="flex items-center gap-2 cursor-pointer">
               <input
-                type="checkbox"
-                checked={isRecurring}
-                onChange={(e) => {
-                  setIsRecurring(e.target.checked)
-                  if (e.target.checked) setIsInstallment(false)
-                }}
-                className="rounded border-gray-300"
-              />
-              <span className="text-sm font-medium">{t('transactions.makeRecurring')}</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
+                id={`${id}-installment`}
                 type="checkbox"
                 checked={isInstallment}
                 onChange={(e) => {
@@ -1363,11 +2276,12 @@ function TransactionForm({
               <span className="text-sm font-medium">{t('transactions.makeInstallment')}</span>
             </label>
           </div>
-          {isRecurring && (
+          {isRecurring && recurringOn && (
             <div className="grid grid-cols-2 gap-4 pt-1">
               <div className="space-y-2">
-                <Label>{t('recurring.frequency')}</Label>
+                <Label htmlFor={`${id}-frequency`}>{t('recurring.frequency')}</Label>
                 <select
+                  id={`${id}-frequency`}
                   className="w-full border border-border rounded-md px-3 py-2 text-sm bg-card focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
                   value={frequency}
                   onChange={(e) => setFrequency(e.target.value as RecurringTransaction['frequency'])}
@@ -1377,12 +2291,17 @@ function TransactionForm({
                   <option value="semiannual">{t('recurring.semiannual')}</option>
                   <option value="weekly">{t('recurring.weekly')}</option>
                   <option value="biweekly">{t('recurring.biweekly')}</option>
+                  <option value="fourweekly">{t('recurring.fourweekly')}</option>
                   <option value="yearly">{t('recurring.yearly')}</option>
+                  <option value="biennial">{t('recurring.biennial')}</option>
+                  <option value="triennial">{t('recurring.triennial')}</option>
                 </select>
               </div>
               <div className="space-y-2">
-                <Label>{t('recurring.endDate')}</Label>
+                <Label htmlFor={`${id}-end-date`} id={`${id}-end-date-label`}>{t('recurring.endDate')}</Label>
                 <DatePickerInput
+                  id={`${id}-end-date`}
+                  labelledBy={`${id}-end-date-label`}
                   value={endDate}
                   onChange={setEndDate}
                   placeholder={t('recurring.endDate')}
@@ -1394,11 +2313,12 @@ function TransactionForm({
           {isInstallment && (
             <div className="grid grid-cols-2 gap-4 pt-1">
               <div className="space-y-2">
-                <Label>{t('transactions.installmentFrequency')}</Label>
+                <Label htmlFor={`${id}-installment-frequency`}>{t('transactions.installmentFrequency')}</Label>
                 <select
+                  id={`${id}-installment-frequency`}
                   className="w-full border border-border rounded-md px-3 py-2 text-sm bg-card focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
                   value={installmentFrequency}
-                  onChange={(e) => setInstallmentFrequency(e.target.value as RecurringTransaction['frequency'])}
+                  onChange={(e) => setInstallmentFrequency(e.target.value as NonNullable<InstallmentSeriesInput['frequency']>)}
                 >
                   <option value="monthly">{t('recurring.monthly')}</option>
                   <option value="quarterly">{t('recurring.quarterly')}</option>
@@ -1409,8 +2329,9 @@ function TransactionForm({
                 </select>
               </div>
               <div className="space-y-2">
-                <Label>{t('transactions.installmentCount')}</Label>
+                <Label htmlFor={`${id}-installment-count`}>{t('transactions.installmentCount')}</Label>
                 <input
+                  id={`${id}-installment-count`}
                   type="number"
                   min={2}
                   max={360}
@@ -1419,6 +2340,21 @@ function TransactionForm({
                   onChange={(e) => setInstallmentCount(e.target.value)}
                 />
               </div>
+              {!selectedAccount?.connection_id && (
+                <label htmlFor={`${id}-installment-post-all`} className="col-span-2 flex items-start gap-2 cursor-pointer">
+                  <input
+                    id={`${id}-installment-post-all`}
+                    type="checkbox"
+                    checked={postAllInstallments}
+                    onChange={(e) => setPostAllInstallments(e.target.checked)}
+                    className="mt-0.5 rounded border-gray-300"
+                  />
+                  <span className="text-sm">
+                    {t('transactions.installmentPostAll')}
+                    <span className="block text-xs text-muted-foreground">{t('transactions.installmentPostAllHint')}</span>
+                  </span>
+                </label>
+              )}
             </div>
           )}
         </div>
@@ -1427,53 +2363,78 @@ function TransactionForm({
       </div>
 
       <DialogFooter className={cn(
-        'shrink-0 border-t pt-4 mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between',
-        !(onDelete || seed?.id) ? 'sm:justify-end' : ''
+        'shrink-0 border-t pt-4 mt-2 flex flex-row flex-wrap items-center justify-between gap-3',
+        !(onDelete || seed?.id) ? 'justify-end' : ''
       )}>
-        <div className="flex min-w-0 flex-wrap gap-2 items-center">
-          {onDelete && (
-            <Button type="button" variant="destructive" onClick={onDelete} disabled={loading} className="whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9">
-              {t('common.delete')}
-            </Button>
-          )}
+        <TooltipProvider>
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {seed?.id && (
-            <Button
-              type="button"
-              variant={isIgnored ? 'secondary' : 'outline'}
-              onClick={handleToggleIgnore}
-              disabled={loading || togglingIgnore}
-              title={t('transactions.ignoreTransferHint')}
-              className="gap-1.5 whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9"
-            >
-              {isIgnored ? <Eye size={14} /> : <EyeClosed size={14} />}
-              {isIgnored ? t('transactions.unignoreAction') : t('transactions.ignoreAction')}
-            </Button>
+            <>
+              <FooterIconAction
+                label={isIgnored ? t('transactions.unignoreAction') : t('transactions.ignoreAction')}
+                hint={t('transactions.ignoreTransferHint')}
+                active={isIgnored}
+                onClick={handleToggleIgnore}
+                disabled={loading || togglingIgnore}
+              >
+                {isIgnored ? <Eye /> : <EyeClosed />}
+              </FooterIconAction>
+              <FooterIconAction
+                label={isFlagged ? t('transactions.unflagAction') : t('transactions.flagAction')}
+                active={isFlagged}
+                onClick={handleToggleFlag}
+                disabled={loading || togglingFlag}
+              >
+                <Flag className={isFlagged ? 'fill-current text-amber-600 dark:text-amber-400' : undefined} />
+              </FooterIconAction>
+              <FooterIconAction
+                label={isPaid ? t('transactions.markUnpaid') : t('transactions.markPaid')}
+                hint={isPaid ? t('transactions.markUnpaidHint') : t('transactions.markPaidHint')}
+                active={isPaid}
+                onClick={handleTogglePaid}
+                disabled={loading || togglingPaid}
+              >
+                <CircleCheck className={isPaid ? 'text-emerald-600 dark:text-emerald-400' : undefined} />
+              </FooterIconAction>
+              {onMarkUnread && (
+                <FooterIconAction
+                  label={t('transactions.markUnread')}
+                  active={false}
+                  onClick={onMarkUnread}
+                  disabled={loading || markUnreadDisabled}
+                >
+                  <Mail />
+                </FooterIconAction>
+              )}
+            </>
           )}
           {transaction && onCreateRule && (
-            <div className="inline-flex">
-              <Button
-                type="button"
-                variant="outline"
+            <div className="inline-flex items-center">
+              <FooterIconAction
+                label={t('transactions.createRule')}
+                active={false}
                 onClick={() => onCreateRule(transaction)}
-                className="gap-1.5 rounded-r-none whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9"
-                title={t('transactions.createRule')}
+                className="rounded-e-none"
               >
-                <SlidersHorizontal size={14} />
-                {t('transactions.createRule')}
-              </Button>
+                <SlidersHorizontal />
+              </FooterIconAction>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="ghost"
                     aria-label={t('transactions.ruleActions')}
-                    className="rounded-l-none border-l-0 px-1.5 sm:px-2 has-[>svg]:px-1.5 sm:has-[>svg]:px-2 h-8 sm:h-9"
+                    className="h-9 w-5 rounded-s-none px-0 text-muted-foreground hover:text-foreground"
                     disabled={updateRuleMutation.isPending}
                   >
                     <ChevronDown size={14} />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-56">
+                <DropdownMenuContent align="start" side="top" className="w-60">
+                  <DropdownMenuItem onSelect={() => onCreateRule(transaction)}>
+                    <SlidersHorizontal size={16} />
+                    {t('transactions.createRule')}
+                  </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => setAddToRuleOpen(true)}>
                     <ListPlus size={16} />
                     {t('transactions.addToExistingRule')}
@@ -1482,8 +2443,23 @@ function TransactionForm({
               </DropdownMenu>
             </div>
           )}
+          {onDelete && (
+            <>
+              <div aria-hidden="true" className="mx-1 h-5 w-px bg-border" />
+              <FooterIconAction
+                label={t('common.delete')}
+                active={false}
+                onClick={onDelete}
+                disabled={loading}
+                className="hover:bg-destructive/10 hover:text-destructive"
+              >
+                <Trash2 />
+              </FooterIconAction>
+            </>
+          )}
         </div>
-        <div className="flex flex-wrap gap-2 justify-end sm:ml-auto">
+        </TooltipProvider>
+        <div className="flex flex-wrap gap-2 justify-end ms-auto">
           <Button type="button" variant="outline" onClick={onCancel} className="whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9">
             {t('common.cancel')}
           </Button>
@@ -1491,8 +2467,8 @@ function TransactionForm({
             <div className="inline-flex">
               <Button
                 type="submit"
-                disabled={loading || !splitsValid}
-                className="rounded-r-none whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9"
+                disabled={loading || !splitsValid || !linesValid}
+                className="rounded-e-none whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9"
               >
                 {loading ? t('common.loading') : t('common.save')}
               </Button>
@@ -1500,9 +2476,9 @@ function TransactionForm({
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
-                    disabled={loading || !splitsValid}
+                    disabled={loading || !splitsValid || !linesValid}
                     aria-label={t('transactions.moreSaveOptions')}
-                    className="rounded-l-none border-l border-l-primary-foreground/20 px-1.5 sm:px-2 has-[>svg]:px-1.5 sm:has-[>svg]:px-2 h-8 sm:h-9"
+                    className="rounded-s-none border-s border-s-primary-foreground/20 px-1.5 sm:px-2 has-[>svg]:px-1.5 sm:has-[>svg]:px-2 h-8 sm:h-9"
                   >
                     <ChevronDown size={14} />
                   </Button>
@@ -1517,8 +2493,23 @@ function TransactionForm({
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
+          ) : !isCreating && hasNext ? (
+            <>
+              <Button type="submit" variant="outline" disabled={loading || !splitsValid || !linesValid} className="whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9">
+                {loading ? t('common.loading') : t('common.save')}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => triggerSubmit('saveAndNext')}
+                disabled={loading || !splitsValid || !linesValid}
+                className="gap-1.5 whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9"
+              >
+                {t('transactions.saveAndNext')}
+                <ArrowRight size={14} className="rtl-mirror" aria-hidden="true" />
+              </Button>
+            </>
           ) : (
-            <Button type="submit" disabled={loading || !splitsValid} className="whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9">
+            <Button type="submit" disabled={loading || !splitsValid || !linesValid} className="whitespace-nowrap text-xs sm:text-sm h-8 sm:h-9">
               {loading ? t('common.loading') : t('common.save')}
             </Button>
           )}
@@ -1540,9 +2531,11 @@ function TransactionForm({
           open={true}
           onClose={() => setExtendRuleTarget(null)}
           rule={extendRuleDialogProps.rule}
+          existingRules={rulesList}
           categories={categories}
           categoryGroups={categoryGroups}
           currentCategories={displayCategories}
+          currentCategoryGroups={displayCategoryGroups}
           accounts={sortedAccounts}
           payees={payeesList ?? []}
           onSave={(data) => updateRuleMutation.mutate(data)}
@@ -1550,24 +2543,43 @@ function TransactionForm({
           initialData={extendRuleDialogProps.initialData}
         />
       )}
+      <PayeeFormDialog
+        open={payeeFormOpen}
+        onOpenChange={setPayeeFormOpen}
+        payee={payeeFormTarget}
+        onSaved={(saved) => {
+          // The row the list held when the save went through is what the save
+          // replaces. The form's own record can be an earlier save's copy,
+          // which the list never carried: using it as the baseline would make
+          // the row still waiting to refresh look like someone else's change,
+          // and the picker would go back to the record before the earlier save.
+          const replaced = payeesList?.find((p) => p.id === saved.id) ?? payeeFormTarget
+          setSavedPayee({ payee: saved, replaced })
+          setPayeeId(saved.id)
+        }}
+      />
     </form>
   )
 }
+
+const KNOWN_LOAN_KINDS = new Set(['mortgage', 'auto', 'personal', 'student', 'other'])
 
 function MortgagePaymentEditor({
   transaction,
   accounts,
 }: {
   transaction: Transaction
-  accounts: { id: string; name: string; display_name?: string | null; type?: string; currency?: string; secured_asset_id?: string | null }[]
+  accounts: { id: string; name: string; display_name?: string | null; type?: string; currency?: string; secured_asset_id?: string | null; loan_kind?: string | null }[]
 }) {
   const { t } = useTranslation()
+  const id = useId()
   const queryClient = useQueryClient()
   const loans = useMemo(
-    () => accounts.filter(account => account.type === 'loan' && account.secured_asset_id && account.currency === transaction.currency),
+    () => accounts.filter(account => account.type === 'loan' && Boolean(transaction.currency) && account.currency === transaction.currency),
     [accounts, transaction.currency],
   )
   const account = accounts.find(item => item.id === transaction.account_id)
+  const hasModule = useHasModule()
   const { data } = useQuery({
     queryKey: ['mortgage-payment', transaction.id],
     queryFn: () => mortgagePaymentsApi.get(transaction.id),
@@ -1581,6 +2593,7 @@ function MortgagePaymentEditor({
   const { data: propertyAssets } = useQuery({
     queryKey: ['assets'],
     queryFn: () => assetsApi.list(),
+    enabled: hasModule('assets') && loans.some(loan => Boolean(loan.secured_asset_id)),
   })
   const refreshMortgageData = async () => {
     invalidateFinancialQueries(queryClient)
@@ -1631,7 +2644,7 @@ function MortgagePaymentEditor({
   const percentage = (value: string, totalAmount: number) => totalAmount ? (Number(value || 0) / totalAmount * 100).toFixed(1) : '0.0'
   return (
     <section className="rounded-lg border border-border p-3 space-y-3">
-      <button type="button" className="w-full text-left text-sm font-medium" onClick={() => setExpandedOverride(!isExpanded)}>
+      <button type="button" className="w-full text-start text-sm font-medium" onClick={() => setExpandedOverride(!isExpanded)}>
         {t('transactions.mortgageAllocation')}
         {data?.allocations.length ? ' · ' + data.allocations.length : ''}
       </button>
@@ -1640,15 +2653,28 @@ function MortgagePaymentEditor({
       {loans.map(loan => {
         const value = amounts[loan.id] ?? { principal: '', interest: '' }
         const propertyName = propertyAssets?.find(asset => asset.id === loan.secured_asset_id)?.name
+        const loanKindLabel =
+          !loan.secured_asset_id && loan.loan_kind && KNOWN_LOAN_KINDS.has(loan.loan_kind)
+            ? t(`accounts.loanKinds.${loan.loan_kind}`)
+            : null
         return (
           <div key={loan.id} className="rounded-md bg-muted/40 p-3 space-y-2">
-            <div className="text-sm font-medium">{loan.display_name || loan.name}{propertyName ? <span className="ml-1 text-xs font-normal text-muted-foreground">· {propertyName}</span> : null}</div>
+            <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+              <span>{loan.display_name || loan.name}</span>
+              {propertyName ? (
+                <span className="text-xs font-normal text-muted-foreground">· {propertyName}</span>
+              ) : loanKindLabel ? (
+                <Badge variant="secondary" className="font-normal">
+                  {loanKindLabel}
+                </Badge>
+              ) : null}
+            </div>
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs text-muted-foreground">{t('transactions.mortgagePrincipal')}
-              <Input type="number" min="0" step="0.01" value={value.principal} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} onChange={e => setDraftAmounts(prev => ({ ...(prev ?? amounts), [loan.id]: { ...value, principal: e.target.value } }))} />
+              <label htmlFor={`${id}-${loan.id}-principal`} className="text-xs text-muted-foreground">{t('transactions.mortgagePrincipal')}
+              <Input id={`${id}-${loan.id}-principal`} type="number" min="0" step="0.01" value={value.principal} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} onChange={e => setDraftAmounts(prev => ({ ...(prev ?? amounts), [loan.id]: { ...value, principal: e.target.value } }))} />
               </label>
-              <label className="text-xs text-muted-foreground">{t('transactions.mortgageInterest')}
-              <Input type="number" min="0" step="0.01" value={value.interest} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} onChange={e => setDraftAmounts(prev => ({ ...(prev ?? amounts), [loan.id]: { ...value, interest: e.target.value } }))} />
+              <label htmlFor={`${id}-${loan.id}-interest`} className="text-xs text-muted-foreground">{t('transactions.mortgageInterest')}
+              <Input id={`${id}-${loan.id}-interest`} type="number" min="0" step="0.01" value={value.interest} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} onChange={e => setDraftAmounts(prev => ({ ...(prev ?? amounts), [loan.id]: { ...value, interest: e.target.value } }))} />
               </label>
             </div>
             <p className="text-xs text-muted-foreground">{t('transactions.mortgageSplitPercentages', { principal: percentage(value.principal, paymentAmount), interest: percentage(value.interest, paymentAmount) })}</p>
@@ -1686,6 +2712,7 @@ function AddTransactionToRuleDialog({
   onSubmit: (rule: Rule) => void
 }) {
   const { t } = useTranslation()
+  const id = useId()
   const [ruleId, setRuleId] = useState('')
   const [openCombobox, setOpenCombobox] = useState(false)
 
@@ -1752,15 +2779,25 @@ function AddTransactionToRuleDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <Label>{t('transactions.existingRule')}</Label>
+            <Label
+              htmlFor={`${id}-existing-rule`}
+              id={`${id}-existing-rule-label`}
+            >
+              {t('transactions.existingRule')}
+            </Label>
             <Popover open={openCombobox} onOpenChange={setOpenCombobox}>
               <PopoverTrigger asChild>
                 <button
+                  id={`${id}-existing-rule`}
                   type="button"
+                  // The label names a <button>, which the label association does
+                  // not name: it is joined with the value here, like the other
+                  // pickers, so focus announces "Existing rule" and the rule.
+                  aria-labelledby={`${id}-existing-rule-label ${id}-existing-rule-value`}
                   disabled={loadingRules || rules.length === 0}
-                  className="flex w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 py-2 text-sm text-left shadow-xs transition-[color,box-shadow] outline-hidden focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 dark:hover:bg-input/50 h-9 cursor-pointer"
+                  className="flex w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 py-2 text-sm text-start shadow-xs transition-[color,box-shadow] outline-hidden focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30 dark:hover:bg-input/50 h-9 cursor-pointer"
                 >
-                  <span className="flex-1 truncate text-left">
+                  <span id={`${id}-existing-rule-value`} className="flex-1 truncate text-start">
                     {loadingRules ? (
                       t('common.loading')
                     ) : selectedRule ? (
@@ -1849,6 +2886,9 @@ function PendingAttachmentsSection({
   onDrop,
   onFileChange,
   onRemove,
+  canRead,
+  onRead,
+  reading = false,
 }: {
   files: File[]
   dragOver: boolean
@@ -1860,6 +2900,10 @@ function PendingAttachmentsSection({
   onDrop: (e: React.DragEvent) => void
   onFileChange: (e: React.ChangeEvent<HTMLInputElement>) => void
   onRemove: (index: number) => void
+  /** Whether a file can be read to fill in the form (document reading on). */
+  canRead?: (file: File) => boolean
+  onRead?: (file: File) => void
+  reading?: boolean
 }) {
   const { t } = useTranslation()
   const hasFiles = files.length > 0
@@ -1874,6 +2918,13 @@ function PendingAttachmentsSection({
           <span className="text-xs text-muted-foreground font-normal">({files.length})</span>
         )}
       </div>
+
+      {reading && (
+        <div className="flex items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-foreground" data-testid="reading-attachment">
+          <ScanText size={14} className="animate-pulse text-primary" />
+          {t('documentAi.fill.reading')}
+        </div>
+      )}
 
       {hasFiles ? (
         <>
@@ -1911,8 +2962,20 @@ function PendingAttachmentsSection({
                   </div>
 
                   {/* Remove button */}
-                  <div className="absolute left-0 right-0 bottom-[44px] flex items-center justify-center gap-1 px-2 py-1.5 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200">
+                  <div className="absolute start-0 end-0 bottom-[44px] flex items-center justify-center gap-1 px-2 py-1.5 opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200">
                     <div className="flex items-center gap-1 bg-background/90 dark:bg-card/90 backdrop-blur-sm rounded-lg ring-1 ring-border/50 shadow-lg shadow-black/10 px-1 py-0.5">
+                      {onRead && canRead?.(file) && (
+                        <button
+                          type="button"
+                          className="p-1.5 rounded-md text-muted-foreground hover:text-primary hover:bg-primary/10 cursor-pointer transition-colors disabled:opacity-50"
+                          onClick={() => onRead(file)}
+                          disabled={reading}
+                          title={t('documentAi.fill.read')}
+                          aria-label={t('documentAi.fill.read')}
+                        >
+                          <ScanText size={14} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 cursor-pointer transition-colors"

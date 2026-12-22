@@ -46,7 +46,7 @@ import { InvoiceDocumentView } from '@/components/invoice-document'
 import { InvoiceDocumentBrowser } from '@/components/invoice-documents'
 import { InvoiceLineEditor } from '@/components/invoice-line-editor'
 import { InvoiceInstallmentsEditor } from '@/components/invoice-installments-editor'
-import { DEDUCTION_KINDS, displayDue, installmentsTotal } from '@/lib/installment-utils'
+import { DEDUCTION_KINDS, displayDue, installmentsPayload, installmentsTotal } from '@/lib/installment-utils'
 import { EndConditionFields, SchedulePeriodChip } from '@/components/invoice-schedule-ui'
 import { FREQUENCIES, endPayload } from '@/lib/invoice-schedule-utils'
 import type {
@@ -57,10 +57,12 @@ import type {
   InvoiceLineInput,
   InvoiceScheduleEndType,
   InvoiceScheduleFrequency,
+  Transaction,
 } from '@/types'
 import { cn } from '@/lib/utils'
-import { formatCurrency } from '@/lib/format'
+import { formatAmountInput, formatCurrency, toCents } from '@/lib/format'
 import { useDisplayLocale, useDateLocale } from '@/hooks/use-display-locale'
+import { useAmountNotation } from '@/hooks/use-amount-reader'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
@@ -74,7 +76,10 @@ import {
   availableActions,
   customFieldDefs,
   displayNumber,
+  amountText,
   invoiceErrorKey,
+  lineDraft,
+  linesPayload,
   linesTotal,
 } from '@/lib/invoice-utils'
 
@@ -330,19 +335,19 @@ export default function InvoiceDetailPage() {
                   onClick={() => setEditOpen(true)}
                   data-testid="invoice-edit"
                 >
-                  <Pencil className="h-4 w-4 mr-1.5" />
+                  <Pencil className="h-4 w-4 me-1.5" />
                   {t('common.edit')}
                 </Button>
               )}
               {actions.canIssue && (
                 <Button size="sm" onClick={() => issueMutation.mutate()} data-testid="invoice-issue">
-                  <Send className="h-4 w-4 mr-1.5" />
+                  <Send className="h-4 w-4 me-1.5" />
                   {t('invoices.action.issue')}
                 </Button>
               )}
               {actions.canAllocate && (
                 <Button size="sm" onClick={() => setLinkOpen(true)} data-testid="invoice-link-payment">
-                  <Link2 className="h-4 w-4 mr-1.5" />
+                  <Link2 className="h-4 w-4 me-1.5" />
                   {t('invoices.action.markPaid')}
                 </Button>
               )}
@@ -357,7 +362,7 @@ export default function InvoiceDetailPage() {
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="sm" variant="outline" data-testid="invoice-download-pdf">
-                          <Download className="h-4 w-4 mr-1.5" />
+                          <Download className="h-4 w-4 me-1.5" />
                           {t('invoices.action.downloadPdf')}
                         </Button>
                       </DropdownMenuTrigger>
@@ -393,7 +398,7 @@ export default function InvoiceDetailPage() {
                       disabled={downloadMutation.isPending}
                       data-testid="invoice-download-pdf"
                     >
-                      <Download className="h-4 w-4 mr-1.5" />
+                      <Download className="h-4 w-4 me-1.5" />
                       {t('invoices.action.downloadPdf')}
                     </Button>
                   )}
@@ -410,9 +415,9 @@ export default function InvoiceDetailPage() {
                     data-testid={invoice.share_token ? 'invoice-unshare' : 'invoice-share'}
                   >
                     {copied ? (
-                      <Check className="h-4 w-4 mr-1.5" />
+                      <Check className="h-4 w-4 me-1.5" />
                     ) : (
-                      <Share2 className="h-4 w-4 mr-1.5" />
+                      <Share2 className="h-4 w-4 me-1.5" />
                     )}
                     {invoice.share_token
                       ? t('invoices.action.revokeLink')
@@ -555,7 +560,7 @@ export default function InvoiceDetailPage() {
                   onClick={() => statementMutation.mutate()}
                   disabled={statementMutation.isPending}
                 >
-                  <Download className="h-4 w-4 mr-1.5" />
+                  <Download className="h-4 w-4 me-1.5" />
                   {t('invoices.action.downloadStatement')}
                 </Button>
               </div>
@@ -570,7 +575,7 @@ export default function InvoiceDetailPage() {
                 <Share2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <span className="text-muted-foreground">{t('invoices.shareActive')}</span>
                 <code className="truncate font-mono text-[11px] text-foreground">{shareUrl}</code>
-                <div className="ml-auto">
+                <div className="ms-auto">
                   <IconAction
                     onClick={() => {
                       void navigator.clipboard.writeText(shareUrl)
@@ -671,19 +676,19 @@ export default function InvoiceDetailPage() {
                 <tbody>
                   {invoice.installments.map((row, index) => (
                     <tr key={row.id} className="border-b border-border last:border-0" data-testid="invoice-installment-row">
-                      <td className="py-2.5 pl-4 sm:pl-5 text-sm">
+                      <td className="py-2.5 ps-4 sm:ps-5 text-sm">
                         {row.label ?? `${index + 1}/${invoice.installments.length}`}
                       </td>
                       <td className="py-2.5 text-xs text-muted-foreground tabular-nums">{showDate(row.due_date)}</td>
-                      <td className="py-2.5 text-right text-sm tabular-nums">
+                      <td className="py-2.5 text-end text-sm tabular-nums">
                         {money(row.amount)}
                         {Number(row.settled) > 0 && Number(row.settled) < Number(row.amount) && (
-                          <span className="ml-1.5 text-[11px] text-muted-foreground">
+                          <span className="ms-1.5 text-[11px] text-muted-foreground">
                             {t('invoices.field.paid').toLowerCase()} {money(row.settled)}
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 pr-4 sm:pr-5 text-right w-28">
+                      <td className="py-2.5 pe-4 sm:pe-5 text-end w-28">
                         <span
                           data-testid={`installment-state-${row.state}`}
                           className={cn(
@@ -741,10 +746,10 @@ export default function InvoiceDetailPage() {
                       {invoice.lines.map((line) => (
                         <tr key={line.id} className="border-b border-border last:border-0">
                           <td className="py-2.5 text-sm text-foreground">{line.description}</td>
-                          <td className="py-2.5 text-right text-xs text-muted-foreground tabular-nums">
+                          <td className="py-2.5 text-end text-xs text-muted-foreground tabular-nums">
                             {Number(line.quantity)} × {money(line.unit_price)}
                           </td>
-                          <td className="py-2.5 text-right text-sm font-medium tabular-nums w-32">
+                          <td className="py-2.5 text-end text-sm font-medium tabular-nums w-32">
                             {money(line.total)}
                           </td>
                         </tr>
@@ -774,11 +779,11 @@ export default function InvoiceDetailPage() {
                     {/* The other way a debt closes: without money. Quieter
                         than the payment button, because it is the exception. */}
                     <Button size="sm" variant="ghost" onClick={() => setDeductionOpen(true)} data-testid="invoice-record-deduction">
-                      <MinusCircle className="h-3.5 w-3.5 mr-1.5" />
+                      <MinusCircle className="h-3.5 w-3.5 me-1.5" />
                       {t('invoices.deductions.action')}
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => setLinkOpen(true)}>
-                      <Link2 className="h-3.5 w-3.5 mr-1.5" />
+                      <Link2 className="h-3.5 w-3.5 me-1.5" />
                       {t('invoices.action.link')}
                     </Button>
                   </div>
@@ -790,11 +795,11 @@ export default function InvoiceDetailPage() {
                 <tbody>
                   {invoice.deductions.map((deduction) => (
                     <tr key={deduction.id} data-testid="invoice-deduction" className="border-b border-border last:border-0 bg-muted/20">
-                      <td className="py-3 pl-4 sm:pl-5">
+                      <td className="py-3 ps-4 sm:ps-5">
                         <div className="text-sm font-medium text-foreground truncate">
                           {t(`invoices.deductions.kind.${deduction.kind}`)}
                           {deduction.tax_kind && (
-                            <span className="ml-1.5 text-xs uppercase text-muted-foreground">{deduction.tax_kind}</span>
+                            <span className="ms-1.5 text-xs uppercase text-muted-foreground">{deduction.tax_kind}</span>
                           )}
                         </div>
                         <div className="text-xs text-muted-foreground truncate">
@@ -802,10 +807,10 @@ export default function InvoiceDetailPage() {
                           {deduction.note ? ` · ${deduction.note}` : ''}
                         </div>
                       </td>
-                      <td className="py-3 text-right text-sm font-bold tabular-nums text-muted-foreground">
+                      <td className="py-3 text-end text-sm font-bold tabular-nums text-muted-foreground">
                         {money(deduction.amount)}
                       </td>
-                      <td className="py-3 pr-4 sm:pr-5 text-right w-16">
+                      <td className="py-3 pe-4 sm:pe-5 text-end w-16">
                         {canWrite && invoice.status === 'open' && (
                           <IconAction
                             onClick={() => undeductMutation.mutate(deduction.id)}
@@ -837,7 +842,7 @@ export default function InvoiceDetailPage() {
                       data-testid="invoice-allocation"
                       className="border-b border-border last:border-0"
                     >
-                      <td className="py-3 pl-4 sm:pl-5">
+                      <td className="py-3 ps-4 sm:ps-5">
                         <div className="text-sm font-medium text-foreground truncate">
                           {allocation.transaction?.description ?? t('invoices.linkedPayment')}
                         </div>
@@ -861,10 +866,10 @@ export default function InvoiceDetailPage() {
                           })()}
                         </div>
                       </td>
-                      <td className="py-3 text-right text-sm font-bold tabular-nums text-emerald-600">
+                      <td className="py-3 text-end text-sm font-bold tabular-nums text-emerald-600">
                         {money(allocation.amount)}
                       </td>
-                      <td className="py-3 pr-4 sm:pr-5 text-right w-16">
+                      <td className="py-3 pe-4 sm:pe-5 text-end w-16">
                         {canWrite && (
                           <IconAction
                             onClick={() => unlinkMutation.mutate(allocation.id)}
@@ -885,6 +890,8 @@ export default function InvoiceDetailPage() {
       )}
 
       <EditDraftDialog
+        // Mounted on open, so it is seeded from the invoice as it is then.
+        key={editOpen ? 'edit-open' : 'edit-closed'}
         open={editOpen}
         onOpenChange={setEditOpen}
         invoice={invoice}
@@ -914,6 +921,9 @@ export default function InvoiceDetailPage() {
       />
 
       <LinkPaymentDialog
+        // Keyed like the deduction dialog, so each opening takes the
+        // number format as it is then.
+        key={linkOpen ? 'link-open' : 'link-closed'}
         open={linkOpen}
         onOpenChange={setLinkOpen}
         invoiceId={id}
@@ -946,7 +956,7 @@ export default function InvoiceDetailPage() {
  * flow, kept as its own small dialog: a reason, an amount defaulting to
  * whatever is left, and a note the accountant will thank you for.
  */
-function RecordDeductionDialog({
+export function RecordDeductionDialog({
   open,
   onOpenChange,
   invoiceId,
@@ -967,15 +977,24 @@ function RecordDeductionDialog({
 }) {
   const { t } = useTranslation()
   const locale = useDisplayLocale()
+  // Text in the reader's notation ("12,50" in pt-BR), seeded from the
+  // stored decimal in it and sent as a plain decimal: the typed text went
+  // as it was, and "12,50" came back a 422.
+  const { locale: textLocale, read } = useAmountNotation()
   const [kind, setKind] = useState<DeductionKind>('withholding_tax')
-  const [amount, setAmount] = useState(initialAmount ?? balance)
+  const [amount, setAmount] = useState(() => amountText(initialAmount ?? balance, textLocale, 2, 2))
+  const parsed = read(amount)
+  const cents = parsed === null ? null : toCents(parsed)
+  const invalid = amount.trim() !== '' && cents === null
+  // Zero or less is readable but refused: say so, instead of a grey button.
+  const notPositive = cents !== null && cents <= 0
   const [taxKind, setTaxKind] = useState('')
   const [note, setNote] = useState('')
   const mutation = useMutation({
     mutationFn: () =>
       invoicesApi.deduct(invoiceId, {
         kind,
-        amount,
+        amount: (cents ?? 0).toFixed(2),
         tax_kind: kind === 'withholding_tax' ? taxKind || null : null,
         note: note || null,
         transaction_id: transactionId ?? null,
@@ -1012,7 +1031,22 @@ function RecordDeductionDialog({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="deduction-amount">{t('invoices.deductions.amount')}</Label>
-              <Input id="deduction-amount" data-testid="deduction-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+              <Input
+                id="deduction-amount"
+                data-testid="deduction-amount"
+                inputMode="decimal"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                aria-invalid={invalid || notPositive || undefined}
+                aria-describedby={invalid || notPositive ? 'deduction-amount-error' : undefined}
+              />
+              {(invalid || notPositive) && (
+                <p id="deduction-amount-error" role="alert" className="text-xs text-destructive">
+                  {invalid
+                    ? t('common.invalidAmount', { example: formatAmountInput(1234.56, textLocale, 2, 2) })
+                    : t('invoices.errors.amount_not_positive')}
+                </p>
+              )}
               <p className="text-[11px] text-muted-foreground">
                 {t('invoices.deductions.amountHint', { balance: formatCurrency(Number(balance), currency, locale) })}
               </p>
@@ -1031,13 +1065,19 @@ function RecordDeductionDialog({
         </div>
         <DialogFooter className="gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
-          <Button onClick={() => mutation.mutate()} disabled={!(Number(amount) > 0) || mutation.isPending} data-testid="deduction-submit">
+          <Button onClick={() => mutation.mutate()} disabled={cents === null || cents <= 0 || mutation.isPending} data-testid="deduction-submit">
             {t('invoices.deductions.action')}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   )
+}
+
+/** What a payment has not already given to invoices: the most it can still settle. */
+function unspentOf(tx: Transaction): number {
+  const used = (tx.invoice_links ?? []).reduce((sum, link) => sum + Number(link.amount), 0)
+  return Math.abs(Number(tx.amount)) - used
 }
 
 export function LinkPaymentDialog({
@@ -1064,7 +1104,14 @@ export function LinkPaymentDialog({
   const { t } = useTranslation()
   const locale = useDisplayLocale()
   const [selected, setSelected] = useState<string>('')
+  // Optional, and text in the reader's notation ("12,50" in pt-BR), sent as
+  // a plain decimal: the typed text went as it was, and "12,50" came back a
+  // 422 while the "short by" reading took it for nothing.
+  const { locale: textLocale, read } = useAmountNotation()
   const [amount, setAmount] = useState('')
+  const parsedAmount = read(amount)
+  const typedAmount = parsedAmount === null ? null : toCents(parsedAmount)
+  const amountInvalid = amount.trim() !== '' && (typedAmount === null || typedAmount <= 0)
   // When the payment is short of the balance: what the difference is,
   // or nothing. Answered once, here, instead of leaving the invoice
   // partial and sending the person to find another button.
@@ -1093,17 +1140,19 @@ export function LinkPaymentDialog({
     () =>
       (data?.items ?? []).filter((tx) => {
         if ((tx.currency ?? currency) !== currency) return false
-        const links = tx.invoice_links ?? []
-        if (links.some((link) => link.invoice_id === invoiceId)) return false
-        const used = links.reduce((sum, link) => sum + Number(link.amount), 0)
-        return Math.abs(Number(tx.amount)) - used > 0.005
+        if ((tx.invoice_links ?? []).some((link) => link.invoice_id === invoiceId)) return false
+        return unspentOf(tx) > 0.005
       }),
     [data, currency, invoiceId],
   )
 
   const selectedTx = candidates.find((tx) => tx.id === selected)
   const target = Number(settleTarget ?? balance)
-  const applied = amount ? Number(amount) : Math.min(Number(balance), Math.abs(Number(selectedTx?.amount ?? 0)))
+  // What the server links when no amount is typed: the smaller of the
+  // balance and what this payment has not already given to other invoices.
+  const applied = typedAmount !== null
+    ? typedAmount
+    : Math.min(Number(balance), selectedTx ? unspentOf(selectedTx) : 0)
   const difference = selectedTx ? Math.round((target - applied) * 100) / 100 : 0
 
   // Linking and deducting are two requests. Once the first has landed
@@ -1121,7 +1170,7 @@ export function LinkPaymentDialog({
   const mutation = useMutation({
     mutationFn: async () => {
       linked.current = false
-      const after = await invoicesApi.allocate(invoiceId, selected, amount || undefined)
+      const after = await invoicesApi.allocate(invoiceId, selected, typedAmount === null ? undefined : typedAmount.toFixed(2))
       linked.current = true
       if (differenceKind !== 'none' && difference > 0) {
         await invoicesApi.deduct(invoiceId, {
@@ -1164,7 +1213,7 @@ export function LinkPaymentDialog({
               onClick={() => setSelected(tx.id)}
               data-testid="invoice-candidate"
               className={cn(
-                'w-full flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors',
+                'w-full flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-start transition-colors',
                 selected === tx.id ? 'border-primary bg-primary/5' : 'hover:bg-muted/40',
               )}
             >
@@ -1190,8 +1239,15 @@ export function LinkPaymentDialog({
             inputMode="decimal"
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            placeholder={balance}
+            placeholder={amountText(balance, textLocale, 2, 2)}
+            aria-invalid={amountInvalid || undefined}
+            aria-describedby={amountInvalid ? 'allocation-amount-error' : undefined}
           />
+          {amountInvalid && (
+            <p id="allocation-amount-error" role="alert" className="text-xs text-destructive">
+              {t('common.invalidAmount', { example: formatAmountInput(1234.56, textLocale, 2, 2) })}
+            </p>
+          )}
           {/* Leaving it blank is the common case — one payment closing one
               invoice should not require typing the number twice. */}
           <p className="text-[11px] text-muted-foreground">{t('invoices.field.amountHint')}</p>
@@ -1221,7 +1277,7 @@ export function LinkPaymentDialog({
           </Button>
           <Button
             onClick={() => mutation.mutate()}
-            disabled={!selected || mutation.isPending}
+            disabled={!selected || amountInvalid || mutation.isPending}
             data-testid="invoice-allocation-submit"
           >
             {t('invoices.action.link')}
@@ -1243,7 +1299,7 @@ export function LinkPaymentDialog({
  * Notes stay editable after issuance through the detail view, since they
  * are the seller's own record and never left the building.
  */
-function EditDraftDialog({
+export function EditDraftDialog({
   open,
   onOpenChange,
   invoice,
@@ -1265,25 +1321,50 @@ function EditDraftDialog({
     enabled: open,
   })
 
+  // Amounts are text in the reader's notation ("12,50" in pt-BR): seeded
+  // from the stored decimals in it and read back before sending, under the
+  // notation the dialog opened with, so stored text isn't re-read under a
+  // format that landed later.
+  const notation = useAmountNotation()
+  const { locale, guessed, read } = notation
   // Seeded from the invoice each time the dialog opens, keyed so a
   // reopen after a save starts from what was saved.
   const [payeeId, setPayeeId] = useState(invoice.payee_id ?? '')
-  const [total, setTotal] = useState(invoice.total)
+  const [total, setTotal] = useState(() => amountText(invoice.total, locale, 2, 2))
   const [dueDate, setDueDate] = useState(invoice.due_date)
   const [notes, setNotes] = useState(invoice.notes ?? '')
   const [installments, setInstallments] = useState<InstallmentInput[] | null>(() =>
     invoice.installments.length
-      ? invoice.installments.map((row) => ({ due_date: row.due_date, amount: row.amount, label: row.label }))
+      ? invoice.installments.map((row) => ({ due_date: row.due_date, amount: amountText(row.amount, locale, 2, 2), label: row.label }))
       : null,
   )
   const [lines, setLines] = useState<InvoiceLineInput[]>(() =>
-    invoice.lines.map((line) => ({
-      description: line.description,
-      quantity: String(Number(line.quantity)),
-      unit_price: line.unit_price,
-      tax_rate: line.tax_rate,
-    })),
+    invoice.lines.map((line) =>
+      lineDraft(
+        {
+          description: line.description,
+          quantity: line.quantity,
+          unit: line.unit,
+          unit_price: line.unit_price,
+          tax_rate: line.tax_rate,
+          // Every save resends the lines, including when only notes changed.
+          product_id: line.product_id,
+          price_id: line.price_id,
+          fiscal_refs: line.fiscal_refs,
+        },
+        locale,
+        guessed,
+      ),
+    ),
   )
+  const linesSum = linesTotal(lines, read)
+  const sentLines = lines.length ? linesPayload(lines, read) : []
+  const parsedTotal = read(total)
+  const typedTotal = parsedTotal === null ? null : toCents(parsedTotal)
+  const grossTotal = lines.length ? linesSum : typedTotal ?? 0
+  const sentInstallments = installments ? installmentsPayload(installments, read) : []
+  // Text that can't be read is held back rather than sent as a 422.
+  const unreadable = (lines.length ? sentLines === null : typedTotal === null) || sentInstallments === null
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -1293,7 +1374,7 @@ function EditDraftDialog({
         notes: notes || null,
         // Always sent: the server takes an omitted key as "leave the
         // schedule alone" and an empty list as "clear it".
-        installments: installments ?? [],
+        installments: sentInstallments ?? [],
         // Lines are the source of truth once they exist: the server
         // recomputes the total from them and ignores what was typed.
         //
@@ -1302,10 +1383,10 @@ function EditDraftDialog({
         // deleting every row used to save successfully and change
         // nothing, and the rows came back on the next read.
         ...(lines.length
-          ? { lines }
+          ? { lines: sentLines ?? [] }
           : invoice.lines.length
-            ? { lines: [], total }
-            : { total }),
+            ? { lines: [], total: (typedTotal ?? 0).toFixed(2) }
+            : { total: (typedTotal ?? 0).toFixed(2) }),
       }),
     onSuccess: () => {
       toast.success(t('invoices.updated'))
@@ -1358,7 +1439,7 @@ function EditDraftDialog({
                 id="edit-total"
                 data-testid="edit-total-input"
                 inputMode="decimal"
-                value={lines.length ? linesTotal(lines).toFixed(2) : total}
+                value={lines.length ? formatAmountInput(linesSum, locale, 2, 2) : total}
                 onChange={(e) => setTotal(e.target.value)}
                 disabled={lines.length > 0}
               />
@@ -1381,15 +1462,17 @@ function EditDraftDialog({
             onChange={setLines}
             currency={currency}
             showTax={showTax}
+            notation={notation}
           />
 
           <InvoiceInstallmentsEditor
             value={installments}
             onChange={setInstallments}
-            total={lines.length ? linesTotal(lines) : Number(total || 0)}
+            total={grossTotal}
             currency={currency}
             firstDueDate={dueDate}
             minDate={invoice.issue_date}
+            notation={notation}
           />
 
           <div className="space-y-1.5">
@@ -1409,7 +1492,7 @@ function EditDraftDialog({
           </Button>
           <Button
             onClick={() => mutation.mutate()}
-            disabled={mutation.isPending || (installments !== null && Math.abs(installmentsTotal(installments) - (lines.length ? linesTotal(lines) : Number(total || 0))) >= 0.005)}
+            disabled={mutation.isPending || unreadable || (installments !== null && Math.abs(installmentsTotal(installments, read) - grossTotal) >= 0.005)}
             data-testid="edit-submit"
           >
             {t('common.save')}
@@ -1538,7 +1621,7 @@ function MakeRecurringDialog({
             {t('common.cancel')}
           </Button>
           <Button onClick={() => mutation.mutate()} disabled={!ready || mutation.isPending} data-testid="recurring-submit">
-            <Repeat className="h-4 w-4 mr-1.5" />
+            <Repeat className="h-4 w-4 me-1.5" />
             {t('invoices.schedules.action.makeRecurring')}
           </Button>
         </DialogFooter>

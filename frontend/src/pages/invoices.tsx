@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -42,13 +42,19 @@ import { PageHeader } from '@/components/page-header'
 import { SectionCard, Segmented, StateBadge, TH } from '@/components/invoice-ui'
 import { InvoiceLineEditor } from '@/components/invoice-line-editor'
 import { InvoiceInstallmentsEditor } from '@/components/invoice-installments-editor'
-import { displayDue, installmentsTotal } from '@/lib/installment-utils'
+import { displayDue, installmentsPayload, installmentsTotal } from '@/lib/installment-utils'
 import { localToday } from '@/lib/invoice-schedule-utils'
 import { InvoiceLogoField } from '@/components/invoice-logo-field'
 import { CurrencySelect } from '@/components/currency-select'
 import { cn } from '@/lib/utils'
-import { formatCurrency } from '@/lib/format'
-import { useDisplayLocale, useDateLocale } from '@/hooks/use-display-locale'
+import { formatAmountInput, formatCurrency, readTypedAmount, toCents } from '@/lib/format'
+import {
+  useDisplayLocale,
+  useDisplayLocaleFailed,
+  useDisplayLocaleSettled,
+  useDateLocale,
+} from '@/hooks/use-display-locale'
+import type { AmountNotation } from '@/hooks/use-amount-reader'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
@@ -57,7 +63,9 @@ import {
   customFieldDefs,
   displayNumber,
   invoiceErrorKey,
+  linesPayload,
   linesTotal,
+  AGING_BUCKETS,
 } from '@/lib/invoice-utils'
 import type {
   InstallmentInput,
@@ -81,16 +89,6 @@ type Filter = 'all' | 'open' | 'overdue' | 'paid' | 'draft'
 /** The three derived states where money is still expected. `open` in the
  *  filter bar means all of them, which is why it is not a server query. */
 const OUTSTANDING: string[] = ['open', 'partial', 'overdue']
-
-/** Aging buckets, oldest last. The tone runs from quiet to loud with the
- *  age, so the bar reads as a temperature without needing its legend. */
-const BUCKETS = [
-  { key: 'current', tone: 'bg-emerald-500/70' },
-  { key: 'd1_30', tone: 'bg-amber-400/80' },
-  { key: 'd31_60', tone: 'bg-orange-500/80' },
-  { key: 'd61_90', tone: 'bg-rose-500/80' },
-  { key: 'd90_plus', tone: 'bg-rose-700/80' },
-] as const
 
 export default function InvoicesPage() {
   const { t } = useTranslation()
@@ -150,7 +148,7 @@ export default function InvoicesPage() {
 
   const outstanding = Number(summary?.outstanding ?? 0)
   const overdue = Number(summary?.overdue_amount ?? 0)
-  const bucketTotal = BUCKETS.reduce(
+  const bucketTotal = AGING_BUCKETS.reduce(
     (sum, b) => sum + Number(summary?.buckets[b.key] ?? 0),
     0,
   )
@@ -172,7 +170,7 @@ export default function InvoicesPage() {
                   onClick={() => navigate('/invoices/products')}
                   data-testid="invoice-products-button"
                 >
-                  <Package className="h-4 w-4 mr-1.5" />
+                  <Package className="h-4 w-4 me-1.5" />
                   {t('invoices.products.title')}
                 </Button>
                 <Button
@@ -181,7 +179,7 @@ export default function InvoicesPage() {
                   onClick={() => navigate('/invoices/schedules')}
                   data-testid="invoice-schedules-button"
                 >
-                  <Repeat className="h-4 w-4 mr-1.5" />
+                  <Repeat className="h-4 w-4 me-1.5" />
                   {t('invoices.schedules.title')}
                 </Button>
               </>
@@ -192,12 +190,12 @@ export default function InvoicesPage() {
               onClick={() => setSettingsOpen(true)}
               data-testid="invoice-settings-button"
             >
-              <Settings2 className="h-4 w-4 mr-1.5" />
+              <Settings2 className="h-4 w-4 me-1.5" />
               {t('invoices.settings.title')}
             </Button>
             {canWrite && (
               <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="invoice-new-button">
-                <Plus className="h-4 w-4 mr-1.5" />
+                <Plus className="h-4 w-4 me-1.5" />
                 {direction === 'payable' ? t('invoices.newPayable') : t('invoices.new')}
               </Button>
             )}
@@ -250,7 +248,7 @@ export default function InvoicesPage() {
                 >
                   {money(overdue)}
                   {summary && summary.overdue_count > 0 && (
-                    <span className="ml-1.5 font-medium text-muted-foreground">
+                    <span className="ms-1.5 font-medium text-muted-foreground">
                       {t('invoices.summary.overdueCount', { count: summary.overdue_count })}
                     </span>
                   )}
@@ -277,7 +275,7 @@ export default function InvoicesPage() {
             </div>
           </div>
 
-          <div className="px-5 py-4 border-t border-border lg:border-t-0 lg:border-l">
+          <div className="px-5 py-4 border-t border-border lg:border-t-0 lg:border-s">
             <p className="text-xs font-medium text-muted-foreground mb-2">
               {t('invoices.summary.aging')}
             </p>
@@ -287,7 +285,7 @@ export default function InvoicesPage() {
                   className="flex h-2 w-full overflow-hidden rounded-full bg-muted"
                   data-testid="aging-bar"
                 >
-                  {BUCKETS.map((bucket) => {
+                  {AGING_BUCKETS.map((bucket) => {
                     const amount = Number(summary?.buckets[bucket.key] ?? 0)
                     if (amount <= 0) return null
                     return (
@@ -301,7 +299,7 @@ export default function InvoicesPage() {
                   })}
                 </div>
                 <dl className="mt-3 space-y-1">
-                  {BUCKETS.map((bucket) => {
+                  {AGING_BUCKETS.map((bucket) => {
                     const amount = Number(summary?.buckets[bucket.key] ?? 0)
                     if (amount <= 0) return null
                     return (
@@ -310,7 +308,7 @@ export default function InvoicesPage() {
                         <dt className="text-muted-foreground">
                           {t(`invoices.bucket.${bucket.key}`)}
                         </dt>
-                        <dd className="ml-auto tabular-nums font-medium">{money(amount)}</dd>
+                        <dd className="ms-auto tabular-nums font-medium">{money(amount)}</dd>
                       </div>
                     )
                   })}
@@ -352,7 +350,7 @@ export default function InvoicesPage() {
             >
               <CalendarIcon className="size-3.5 text-muted-foreground" />
               {year ? t('invoices.fiscalYear', { year }) : t('invoices.allYears')}
-              <ChevronDown className="size-3.5 text-muted-foreground ml-auto" />
+              <ChevronDown className="size-3.5 text-muted-foreground ms-auto" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent
@@ -410,7 +408,7 @@ export default function InvoicesPage() {
               filter === 'all' &&
               canWrite && (
                 <Button size="sm" className="mt-4" onClick={() => setCreateOpen(true)}>
-                  <Plus className="h-4 w-4 mr-1.5" />
+                  <Plus className="h-4 w-4 me-1.5" />
                   {t('invoices.new')}
                 </Button>
               )
@@ -421,22 +419,22 @@ export default function InvoicesPage() {
             <table className="w-full">
               <thead>
                 <tr className="border-b border-border">
-                  <th className={`${TH} pl-4 sm:pl-5 text-left`}>
+                  <th className={`${TH} ps-4 sm:ps-5 text-start`}>
                     {direction === 'payable'
                       ? t('invoices.column.supplier')
                       : t('invoices.column.client')}
                   </th>
-                  <th className={`${TH} text-left w-24 hidden sm:table-cell`}>
+                  <th className={`${TH} text-start w-24 hidden sm:table-cell`}>
                     {t('invoices.column.number')}
                   </th>
-                  <th className={`${TH} text-left w-32 hidden md:table-cell`}>
+                  <th className={`${TH} text-start w-32 hidden md:table-cell`}>
                     {t('invoices.column.due')}
                   </th>
-                  <th className={`${TH} text-right w-32`}>{t('invoices.column.total')}</th>
-                  <th className={`${TH} text-right w-32 hidden sm:table-cell`}>
+                  <th className={`${TH} text-end w-32`}>{t('invoices.column.total')}</th>
+                  <th className={`${TH} text-end w-32 hidden sm:table-cell`}>
                     {t('invoices.column.balance')}
                   </th>
-                  <th className={`${TH} pr-4 sm:pr-5 text-right w-28`}>
+                  <th className={`${TH} pe-4 sm:pe-5 text-end w-28`}>
                     {t('invoices.column.state')}
                   </th>
                 </tr>
@@ -449,7 +447,7 @@ export default function InvoicesPage() {
                     data-testid="invoice-row"
                     className="border-b border-border last:border-0 hover:bg-muted transition-colors cursor-pointer"
                   >
-                    <td className="py-3 pl-4 sm:pl-5">
+                    <td className="py-3 ps-4 sm:ps-5">
                       <div className="flex items-center gap-1.5 text-sm font-medium text-foreground truncate">
                         {/* A recurring invoice says so with a glyph, not a
                             column: the list is about money, and which
@@ -487,27 +485,27 @@ export default function InvoicesPage() {
                         {showDate(displayDue(invoice))}
                       </span>
                       {invoice.installments.length > 0 && (
-                        <span className="ml-1.5 text-[11px] text-muted-foreground/70" data-testid="invoice-row-installments">
+                        <span className="ms-1.5 text-[11px] text-muted-foreground/70" data-testid="invoice-row-installments">
                           {t('invoices.installments.count', { count: invoice.installments.length })}
                         </span>
                       )}
                       {invoice.days_overdue > 0 && (
-                        <span className="ml-1.5 text-[11px] font-medium text-rose-500">
+                        <span className="ms-1.5 text-[11px] font-medium text-rose-500">
                           {t('invoices.daysLate', { count: invoice.days_overdue })}
                         </span>
                       )}
                     </td>
-                    <td className="py-3 text-right text-xs sm:text-sm tabular-nums text-muted-foreground">
+                    <td className="py-3 text-end text-xs sm:text-sm tabular-nums text-muted-foreground">
                       {money(invoice.total, invoice.currency)}
                     </td>
-                    <td className="py-3 text-right text-xs sm:text-sm font-bold tabular-nums hidden sm:table-cell">
+                    <td className="py-3 text-end text-xs sm:text-sm font-bold tabular-nums hidden sm:table-cell">
                       {Number(invoice.balance) > 0 ? (
                         money(invoice.balance, invoice.currency)
                       ) : (
                         <span className="text-muted-foreground font-medium">—</span>
                       )}
                     </td>
-                    <td className="py-3 pr-4 sm:pr-5 text-right">
+                    <td className="py-3 pe-4 sm:pe-5 text-end">
                       <StateBadge state={invoice.state} />
                     </td>
                   </tr>
@@ -536,12 +534,7 @@ export default function InvoicesPage() {
   )
 }
 
-function CreateInvoiceDialog({
-  open,
-  onOpenChange,
-  direction,
-  onCreated,
-}: {
+type CreateInvoiceDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** Taken from the list rather than asked again: the user already chose
@@ -549,7 +542,44 @@ function CreateInvoiceDialog({
    *  themselves. */
   direction: InvoiceDirection
   onCreated: (invoice: Invoice) => void
-}) {
+}
+
+/**
+ * The typed total is read in the workspace number format, so the form waits
+ * for that setting before it mounts: a format landing after the dialog opened
+ * would read "1.234" typed under the fallback as 1.234 and send it as 1234.
+ */
+function CreateInvoiceDialog(props: CreateInvoiceDialogProps) {
+  const { t } = useTranslation()
+  // Only the first load gates the form: a later refetch of the setting going
+  // back to pending must not unmount the drafts the user is editing.
+  const settled = useDisplayLocaleSettled()
+  const [loadedOnce, setLoadedOnce] = useState(settled)
+  if (settled && !loadedOnce) setLoadedOnce(true)
+  if (!loadedOnce) {
+    if (!props.open) return null
+    return (
+      <Dialog open onOpenChange={props.onOpenChange}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {props.direction === 'payable' ? t('invoices.newPayable') : t('invoices.new')}
+            </DialogTitle>
+            <DialogDescription>{t('common.loading')}</DialogDescription>
+          </DialogHeader>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+  return <CreateInvoiceDialogForm {...props} />
+}
+
+function CreateInvoiceDialogForm({
+  open,
+  onOpenChange,
+  direction,
+  onCreated,
+}: CreateInvoiceDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { data: settings } = useQuery({
@@ -571,8 +601,73 @@ function CreateInvoiceDialog({
   const [lines, setLines] = useState<InvoiceLineInput[]>([])
   // Null is the ordinary invoice: one due date. A list is a schedule.
   const [installments, setInstallments] = useState<InstallmentInput[] | null>(null)
-  const grossTotal = lines.length ? linesTotal(lines) : Number(total || 0)
-  const scheduleOff = installments !== null && Math.abs(installmentsTotal(installments) - grossTotal) >= 0.005
+  // The field is text in the reader's own notation ("150,50" in pt-BR), and
+  // the API reads a plain decimal: sending what was typed was a 422 (#1915).
+  // The format is followed while the field is empty and kept from the first
+  // keystroke on, so typed text is always read under the format it was
+  // typed in, and a setting that recovers before anything is typed is used.
+  const displayLocale = useDisplayLocale()
+  // The setting failed to load, so the locale is only a fallback: a total
+  // that reads 1000 times apart under the other format is refused, the
+  // rest is read. A lookup still pending (a workspace switch resets it) is
+  // no answer either.
+  const formatSettled = useDisplayLocaleSettled()
+  const formatFailed = useDisplayLocaleFailed() || !formatSettled
+  const [typedFormat, setTypedFormat] = useState<{ locale: string; guessed: boolean } | null>(null)
+  const { locale, guessed } = typedFormat ?? { locale: displayLocale, guessed: formatFailed }
+  const changeTotal = (value: string) => {
+    setTotal(value)
+    if (!value.trim()) setTypedFormat(null)
+    else if (!typedFormat) setTypedFormat({ locale: displayLocale, guessed: formatFailed })
+  }
+  // Rounded to cents once, so the split, the mismatch check and what is
+  // sent all read the same figure: "2.255" splits as 1.13 + 1.13, and
+  // sending toFixed's "2.25" made the server refuse the schedule.
+  const parsedTotal = readTypedAmount(total, locale, guessed)
+  const typedTotal = parsedTotal === null ? null : toCents(parsedTotal)
+  // Text that is there but cannot be read: a draft would drop it and save
+  // no total, so both buttons wait for it to be fixed or cleared.
+  const totalUnreadable = !lines.length && total.trim() !== '' && typedTotal === null
+  // The lines are text in the same notation ("12,50"), sent as plain
+  // decimals; a line that can't be read holds both buttons too.
+  // Same rule as the total: the form stays mounted between openings, so the
+  // format is followed while there are no lines and kept from the first
+  // line on, and a format changed from another tab doesn't re-read them.
+  const [linesFormat, setLinesFormat] = useState<{ locale: string; guessed: boolean } | null>(null)
+  const lineFormat = linesFormat ?? { locale: displayLocale, guessed: formatFailed }
+  const changeLines = (next: InvoiceLineInput[]) => {
+    setLines(next)
+    if (!next.length) setLinesFormat(null)
+    else if (!linesFormat) setLinesFormat({ locale: displayLocale, guessed: formatFailed })
+  }
+  const readLine = useCallback(
+    (value: string) => readTypedAmount(value, lineFormat.locale, lineFormat.guessed),
+    [lineFormat.locale, lineFormat.guessed],
+  )
+  const lineNotation: AmountNotation = { ...lineFormat, read: readLine }
+  const linesSum = linesTotal(lines, readLine)
+  const sentLines = lines.length ? linesPayload(lines, readLine) : []
+  const linesUnreadable = sentLines === null
+  const grossTotal = lines.length ? linesSum : typedTotal ?? 0
+  // The installment amounts are text in the same notation, under the same
+  // rule: followed while there is no schedule, kept once there is one.
+  const [scheduleFormat, setScheduleFormat] = useState<{ locale: string; guessed: boolean } | null>(null)
+  const installmentFormat = scheduleFormat ?? { locale: displayLocale, guessed: formatFailed }
+  const changeInstallments = (next: InstallmentInput[] | null) => {
+    setInstallments(next)
+    if (next === null) setScheduleFormat(null)
+    else if (!scheduleFormat) setScheduleFormat({ locale: displayLocale, guessed: formatFailed })
+  }
+  const readInstallment = useCallback(
+    (value: string) => readTypedAmount(value, installmentFormat.locale, installmentFormat.guessed),
+    [installmentFormat.locale, installmentFormat.guessed],
+  )
+  const installmentNotation: AmountNotation = { ...installmentFormat, read: readInstallment }
+  const sentInstallments = installments ? installmentsPayload(installments, readInstallment) : null
+  const installmentsUnreadable = installments !== null && sentInstallments === null
+  const scheduleOff =
+    installments !== null &&
+    (installmentsUnreadable || Math.abs(installmentsTotal(installments, readInstallment) - grossTotal) >= 0.005)
 
   const defs = customFieldDefs(settings?.template)
   const { user } = useAuth()
@@ -592,9 +687,13 @@ function CreateInvoiceDialog({
         payee_id: payeeId || null,
         // Lines are the source of truth once they exist: the server
         // recomputes the total from them and ignores what was typed.
-        ...(lines.length ? { lines } : { total }),
+        ...(lines.length
+          ? { lines: sentLines ?? [] }
+          : typedTotal !== null
+            ? { total: typedTotal.toFixed(2) }
+            : {}),
         ...(dueDate ? { due_date: dueDate } : {}),
-        ...(installments ? { installments } : {}),
+        ...(sentInstallments ? { installments: sentInstallments } : {}),
         currency: currencyCode,
         notes: notes || null,
         ...(Object.keys(custom).length ? { custom_fields: custom } : {}),
@@ -612,12 +711,15 @@ function CreateInvoiceDialog({
       onOpenChange(false)
       setPayeeId('')
       setTotal('')
+      setTypedFormat(null)
       setDueDate('')
       setNotes('')
       setCurrencyCode(user?.preferences?.currency_display ?? 'USD')
       setCustom({})
       setLines([])
+      setLinesFormat(null)
       setInstallments(null)
+      setScheduleFormat(null)
       onCreated(invoice)
     },
     onError: (error) => {
@@ -678,7 +780,9 @@ function CreateInvoiceDialog({
             </Select>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          {/* One column on a phone: beside the due date, the currency
+              select left the amount a few pixels wide at 390px. */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="invoice-total">{t('invoices.field.total')}</Label>
               <div className="flex gap-2">
@@ -686,17 +790,18 @@ function CreateInvoiceDialog({
                   id="invoice-total"
                   data-testid="invoice-total-input"
                   inputMode="decimal"
-                  value={lines.length ? linesTotal(lines).toFixed(2) : total}
-                  onChange={(e) => setTotal(e.target.value)}
+                  value={lines.length ? formatAmountInput(linesSum, displayLocale, 2, 2) : total}
+                  onChange={(e) => changeTotal(e.target.value)}
                   // Derived once lines exist, so the two can never disagree.
                   disabled={lines.length > 0}
-                  placeholder="0.00"
+                  placeholder={formatAmountInput(0, displayLocale, 2, 2)}
                 />
                 <CurrencySelect
                   id="invoice-currency"
                   value={currencyCode}
                   onChange={setCurrencyCode}
                   className="w-28 shrink-0"
+                  compact
                 />
               </div>
             </div>
@@ -738,21 +843,23 @@ function CreateInvoiceDialog({
 
           <InvoiceLineEditor
             lines={lines}
-            onChange={setLines}
+            onChange={changeLines}
             currency={currencyCode}
             showTax={(settings?.tax_fields ?? 'hidden') !== 'hidden'}
             // Under the document preset the server requires line items,
             // so the editor opens with an empty row rather than letting
             // the user discover the rule from a rejected submit.
             required={settings?.document_required ?? false}
+            notation={lineNotation}
           />
 
           <InvoiceInstallmentsEditor
             value={installments}
-            onChange={setInstallments}
+            onChange={changeInstallments}
             total={grossTotal}
             currency={currencyCode}
             firstDueDate={dueDate || localToday()}
+            notation={installmentNotation}
           />
 
           <div className="space-y-1.5">
@@ -779,14 +886,14 @@ function CreateInvoiceDialog({
             <Button
               variant="outline"
               onClick={() => mutation.mutate(true)}
-              disabled={mutation.isPending}
+              disabled={totalUnreadable || linesUnreadable || installmentsUnreadable || mutation.isPending}
               data-testid="invoice-save-draft"
             >
               {t('invoices.action.saveDraft')}
             </Button>
             <Button
               onClick={() => mutation.mutate(false)}
-              disabled={(lines.length ? linesTotal(lines) <= 0 : !total) || scheduleOff || mutation.isPending}
+              disabled={(lines.length ? linesUnreadable || linesSum <= 0 : typedTotal === null || typedTotal < 0) || scheduleOff || mutation.isPending}
               data-testid="invoice-create-submit"
             >
               {t('common.create')}
@@ -1132,7 +1239,7 @@ function LabelSection({
         type="button"
         onClick={() => setOpen(!open)}
         data-testid="invoice-labels-toggle"
-        className="flex w-full items-center justify-between text-left"
+        className="flex w-full items-center justify-between text-start"
       >
         <div>
           <Label className="cursor-pointer">{t('invoices.settings.labels')}</Label>

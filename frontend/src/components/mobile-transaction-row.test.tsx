@@ -3,8 +3,15 @@ import { render, screen } from '@testing-library/react'
 import { MobileTransactionRow } from './mobile-transaction-row'
 import type { Account, Category, Transaction } from '@/types'
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+// Partial: the split badge reads the display locale, whose module sets up
+// i18next with `initReactI18next` from this package.
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  // The holdings a credit pays out for are named in their hint.
+  useTranslation: () => ({
+    t: (key: string, values?: { assets?: string }) => (values?.assets ? `${key}: ${values.assets}` : key),
+    i18n: { language: 'en' },
+  }),
 }))
 
 function makeCategory(overrides: Partial<Category> = {}): Category {
@@ -57,6 +64,7 @@ function makeTx(overrides: Partial<Transaction> = {}): Transaction {
     splits: [],
     is_ignored: false,
     ...overrides,
+    reporting_date_override: overrides.reporting_date_override ?? null,
   }
 }
 
@@ -126,5 +134,111 @@ describe('MobileTransactionRow transfer indicator', () => {
     const category = makeCategory({ treat_as_transfer: false })
     renderRow(makeTx({ category_id: category.id, category }))
     expect(screen.queryByLabelText('transactions.transfer')).not.toBeInTheDocument()
+  })
+})
+
+describe('MobileTransactionRow flag marker (#56)', () => {
+  it('marks a flagged row with a labelled flag', () => {
+    renderRow(makeTx({ is_flagged: true }))
+    expect(screen.getByLabelText('transactions.flagged')).toBeInTheDocument()
+  })
+
+  it('shows no flag on an unflagged row', () => {
+    renderRow(makeTx({ is_flagged: false }))
+    expect(screen.queryByLabelText('transactions.flagged')).not.toBeInTheDocument()
+  })
+})
+
+describe('MobileTransactionRow description line (#433)', () => {
+  it('keeps the badges on their own line, under the description', () => {
+    renderRow(
+      makeTx({
+        description: 'Geladeira Brastemp',
+        installment_number: 5,
+        total_installments: 10,
+        is_paid: false,
+      }),
+    )
+
+    const description = screen.getByText('Geladeira Brastemp')
+    const badges = screen.getByTestId('transaction-badges')
+
+    expect(badges).toContainElement(screen.getByText('5/10'))
+    expect(badges).toContainElement(screen.getByLabelText('transactions.unpaid'))
+    // The description keeps the whole line, so a narrow phone column cannot
+    // squeeze it into a few characters and break words in the middle.
+    expect(description.nextElementSibling).toBe(badges)
+    expect(description.contains(badges)).toBe(false)
+  })
+
+  it('renders no badge line when the row has no badges', () => {
+    renderRow(makeTx({ description: 'Supermercado Pão de Açúcar' }))
+    expect(screen.getByText('Supermercado Pão de Açúcar')).toBeInTheDocument()
+    expect(screen.queryByTestId('transaction-badges')).not.toBeInTheDocument()
+  })
+
+  it('shows the badge line for a row whose only badge is a full reimbursement', () => {
+    renderRow(
+      makeTx({
+        description: 'Transfer from Ana',
+        reimbursement_role: 'counterpart',
+        reimbursement_unallocated: 0,
+      }),
+    )
+    expect(screen.getByTestId('transaction-badges')).toContainElement(
+      screen.getByText('reimbursements.badge'),
+    )
+  })
+})
+
+describe('MobileTransactionRow payback badge', () => {
+  it('marks a credit that pays back a group debt (#424)', () => {
+    renderRow(makeTx({
+      type: 'credit',
+      amount: 30,
+      settled_by: [{ id: 's-1', group_id: 'g-1', from_member_id: 'm-1', amount: 30 }],
+    }))
+    expect(screen.getByText('splitGroups.shareSettlement')).toBeInTheDocument()
+  })
+
+  it('shows no payback badge on a credit that settles nothing', () => {
+    renderRow(makeTx({ type: 'credit', amount: 30, settled_by: [] }))
+    expect(screen.queryByText('splitGroups.shareSettlement')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('transaction-badges')).not.toBeInTheDocument()
+  })
+})
+
+describe('MobileTransactionRow reporting date indicator', () => {
+  it('shows reporting and original bank dates for moved rows', () => {
+    renderRow(makeTx({ reporting_date_override: '2026-09-30' }))
+    expect(screen.getByText(/^transactions.reportingDate:/)).toHaveTextContent('9/30/2026')
+    expect(screen.getByText(/^· transactions.bankDate:/)).toHaveTextContent('10/20/2026')
+  })
+
+  it('does not mark an unchanged date as moved', () => {
+    renderRow(makeTx({ reporting_date_override: '2026-10-20' }))
+    expect(screen.queryByText(/^transactions.reportingDate:/)).not.toBeInTheDocument()
+  })
+})
+
+describe('MobileTransactionRow holding payout icon', () => {
+  const link = {
+    asset_id: 'a-1', asset_name: 'Acme', ticker: 'ACME3', income_type: 'dividend' as const, asset_type: 'stock', isin: null,
+  }
+
+  it('names the holding a credit pays out for', () => {
+    renderRow(makeTx({ asset_links: [link] }))
+    expect(screen.getByLabelText('assetIncome.chipHint: ACME3')).toBeInTheDocument()
+  })
+
+  it('names a fund by its name, as the holdings list does', () => {
+    const fund = { ...link, asset_name: 'Global Equity Fund', ticker: '0P0001XF40.F', asset_type: 'fund', isin: 'LU0000000001' }
+    renderRow(makeTx({ asset_links: [fund] }))
+    expect(screen.getByLabelText('assetIncome.chipHint: Global Equity Fund')).toBeInTheDocument()
+  })
+
+  it('stays hidden when the API sends no holdings (the assets module off)', () => {
+    renderRow(makeTx({ asset_links: undefined }))
+    expect(screen.queryByLabelText(/assetIncome.chipHint/)).not.toBeInTheDocument()
   })
 })

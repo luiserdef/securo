@@ -25,6 +25,17 @@ const base: InstallmentSeriesFormInput = {
 }
 
 describe('buildInstallmentSeriesInput', () => {
+  it('carries a split across categories to every parcel, without a single category', () => {
+    const categoryLines = {
+      share_type: 'percent' as const,
+      lines: [{ category_id: 'cat-1', share_pct: 70 }, { category_id: 'cat-2', share_pct: 30 }],
+    }
+    const payload = buildInstallmentSeriesInput({ ...base, categoryLines })
+    expect(payload.base.category_lines).toEqual(categoryLines)
+    expect(payload.base.category_id).toBeNull()
+    expect(buildInstallmentSeriesInput(base).base).not.toHaveProperty('category_lines')
+  })
+
   it('builds the base payload with per-parcel amount', () => {
     const payload = buildInstallmentSeriesInput(base)
     expect(payload.base).toMatchObject({
@@ -54,6 +65,11 @@ describe('buildInstallmentSeriesInput', () => {
   it('uses the transaction status for the first installment', () => {
     expect(buildInstallmentSeriesInput({ ...base, status: 'posted' }).first_installment_status).toBe('posted')
     expect(buildInstallmentSeriesInput({ ...base, status: 'pending' }).first_installment_status).toBe('pending')
+  })
+
+  it('keeps later parcels pending unless told otherwise', () => {
+    expect(buildInstallmentSeriesInput(base).installments_status).toBe('pending')
+    expect(buildInstallmentSeriesInput({ ...base, installmentsStatus: 'posted' }).installments_status).toBe('posted')
   })
 
   it('rides the transaction type through, including credit receivables', () => {
@@ -130,7 +146,7 @@ describe('isManualInstallmentSeriesRow', () => {
     })).toBe(true)
   })
 
-  it('does not recognize single-parcel or incomplete installment metadata', () => {
+  it('does not recognize single-parcel, incomplete metadata, or null input', () => {
     expect(isManualInstallmentSeriesRow({
       installment_series_id: 'series-1',
       installment_number: 1,
@@ -141,6 +157,8 @@ describe('isManualInstallmentSeriesRow', () => {
       installment_number: null,
       total_installments: 3,
     })).toBe(false)
+    expect(isManualInstallmentSeriesRow(null)).toBe(false)
+    expect(isManualInstallmentSeriesRow(undefined)).toBe(false)
   })
 })
 

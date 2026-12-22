@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
-import { getAccountLabel, getAccountName, sortAccountsByAbsoluteBalance, sumAccountBalances } from '@/lib/account-utils'
+import { useState, useEffect, useMemo, useRef, useContext, type ReactNode } from 'react'
+import { getAccountLabel, getAccountName, hasFxEstimate, sortAccountsByAbsoluteBalance, sumAccountBalances } from '@/lib/account-utils'
+import { goalRemainingAmount, isDebtCleared, isDebtPayoffGoal } from '@/lib/goal-debt'
 import { currentMonth, shiftMonth, monthLastDay, monthLabel, monthRange } from '@/lib/month-utils'
 import { useTranslation } from 'react-i18next'
 import { useDisplayLocale, useDateLocale } from '@/hooks/use-display-locale'
@@ -11,6 +12,7 @@ import { toast } from 'sonner'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { ProjectedTransactionBadge } from '@/components/projected-transaction-badge'
+import { PaybackBadge } from '@/components/payback-badge'
 import {
   Select,
   SelectContent,
@@ -20,6 +22,7 @@ import {
 } from '@/components/ui/select'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
+import { InfoTip, INFO_TIP_TAP_AREA } from '@/components/ui/info-tip'
 import { MonthPicker } from '@/components/ui/monthpicker'
 import {
   Table,
@@ -39,15 +42,18 @@ import {
   DefaultTooltipContent,
   ResponsiveContainer,
 } from 'recharts'
-import { CheckCircle2, CalendarIcon, ChevronDown, Clock, Paperclip, Target, ArrowUpDown, HelpCircle, EyeClosed, AlertCircle, Layers } from 'lucide-react'
+import { Check, CheckCircle2, CalendarIcon, ChevronDown, Clock, Paperclip, Plus, RotateCcw, ArrowUpDown, HelpCircle, EyeClosed, AlertCircle, LayoutDashboard, Layers } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ICON_MAP } from '@/lib/category-icons'
 import { PageHeader } from '@/components/page-header'
+import { GettingStartedCard } from '@/components/getting-started-card'
 import { PageRefreshButton } from '@/components/page-refresh-button'
+import { BudgetSpendingProgress } from '@/components/budget-spending-progress'
 import { CategoryIcon } from '@/components/category-icon'
+import { CategorySplitBadge, TransactionCategoryIcon } from '@/components/category-lines-display'
+import { isSplitByCategory, projectedSplitSource } from '@/lib/category-lines'
 import { AccountIcon } from '@/components/account-icon'
 import { TransactionDrillDown, type DrillDownFilter } from '@/components/transaction-drill-down'
-import { TransactionDialog, type TransactionSavePayload } from '@/components/transaction-dialog'
+import { TransactionDialog, type SaveAction, type TransactionSavePayload } from '@/components/transaction-dialog'
 import { extractApiError } from '@/lib/api-errors'
 import { TransactionCalendarView } from '@/components/transaction-calendar-view'
 import { TransactionsViewSwitcher, type TransactionsViewMode } from '@/components/transactions-view-switcher'
@@ -55,11 +61,37 @@ import { RuleDialog, type RuleDialogInitialData } from '@/components/rule-dialog
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useAuth } from '@/contexts/auth-context'
+import { WorkspaceContext, useHasModule } from '@/contexts/workspace-context'
 import { useCollectionFilter } from '@/contexts/collection-filter-context'
 import { resolveDateFnsLocale } from '@/lib/date-fns-locale'
-import type { Rule, Transaction } from '@/types'
-import { formatCompactCurrency, formatCurrency } from '@/lib/format'
+import type { Rule, Transaction, TransactionApplyScope } from '@/types'
+import { formatCompactCurrency, formatCurrency, formatOutflow, formatPercent, ltrAmount } from '@/lib/format'
 import { shouldShowPendingBadge } from '@/lib/transaction-status'
+import { readCalendarDateBasis } from '@/lib/transaction-calendar'
+import { listDate } from '@/lib/list-date'
+import { ReportingDateBadge } from '@/components/reporting-date-badge'
+import { WidgetGrid } from '@/components/widget-grid'
+import {
+  AgingWidget,
+  AssistantWidget,
+  CardSubscriptionsWidget,
+  CreditCardsWidget,
+  InvoicesDueWidget,
+  PluginWidget,
+  FlaggedWidget,
+  InvoiceTotalsWidget,
+  MonthResultWidget,
+  RecurringRevenueWidget,
+  SpendingDistributionWidget,
+  SpendingPaceWidget,
+  UpcomingWidget,
+  type DashboardScope,
+} from '@/components/dashboard-widgets'
+import { DASHBOARD_WIDGETS, type WidgetEntry } from '@/lib/library'
+import { useLayout } from '@/hooks/use-layout'
+import { usePluginWidgets } from '@/hooks/use-plugin-reports'
+import { useEntryAvailability } from '@/hooks/use-entry-availability'
+import { useLibrary } from '@/contexts/library-context'
 
 function formatDate(dateStr: string, locale = 'pt-BR') {
   return new Date(dateStr + 'T00:00:00').toLocaleDateString(locale)
@@ -119,6 +151,25 @@ export default function DashboardPage() {
   const displayName = user?.preferences?.display_name || ''
   const locale = useDisplayLocale()
   const dateLocale = useDateLocale()
+  // The installed plugins' widgets join Securo's own (ADR 0034).
+  const { entries: pluginWidgets } = usePluginWidgets()
+  const dashboardLayout = useLayout('dashboard', pluginWidgets)
+  const { openLibrary } = useLibrary()
+  const [editing, setEditing] = useState(false)
+  // A widget this workspace can't run (invoices in a Personal one, the agent
+  // with agents off) isn't drawn, but stays in the saved arrangement.
+  const unavailable = useEntryAvailability()
+  const availableWidgets: WidgetEntry[] = [
+    ...DASHBOARD_WIDGETS.filter((entry) => unavailable(entry) === null),
+    ...(pluginWidgets ?? []),
+  ]
+  const availableIds = new Set(availableWidgets.map((entry) => entry.id))
+  const gridItems = dashboardLayout.items.filter((item) => availableIds.has(item.id))
+  const keptItems = dashboardLayout.items.filter((item) => !availableIds.has(item.id))
+  // A widget that isn't on the dashboard doesn't load its data.
+  const shows = (id: string) => dashboardLayout.ready && dashboardLayout.ids.includes(id)
+  // A module off the workspace's list answers 404, so its reads are skipped.
+  const hasModule = useHasModule()
 
   const greeting = (() => {
     const hour = new Date().getHours()
@@ -137,6 +188,7 @@ export default function DashboardPage() {
     searchParams.get('view') === 'calendar' ? 'calendar' : 'list'
   ))
   const [calendarSelectedDate, setCalendarSelectedDate] = useState<string>(() => searchParams.get('day') ?? '')
+  const [calendarDateBasis, setCalendarDateBasis] = useState(readCalendarDateBasis)
 
   const prevSearchRef = useRef<string | null>(null)
   const searchParamsRef = useRef(searchParams)
@@ -182,6 +234,12 @@ export default function DashboardPage() {
     setSearchParams(params, { replace: true })
   }, [selectedMonth, txViewMode, calendarSelectedDate, setSearchParams])
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
+  // Snapshot of the drill-down rows for "Save & next", so rows a save removes don't shift "next".
+  const [editQueue, setEditQueue] = useState<Transaction[]>([])
+  const nextInQueue = (id: string) => {
+    const index = editQueue.findIndex((tx) => tx.id === id)
+    return index >= 0 ? editQueue[index + 1] ?? null : null
+  }
   const [dialogOpen, setDialogOpen] = useState(false)
   const [createRuleOpen, setCreateRuleOpen] = useState(false)
   const [createRuleInitialData, setCreateRuleInitialData] = useState<RuleDialogInitialData | undefined>(undefined)
@@ -198,231 +256,6 @@ export default function DashboardPage() {
   const [isGoogleUserAuth, setIsGoogleUserAuth] = useState(false)
   const [googleUserAuthURL, setGoogleUserAuthURL] = useState("")
 
-  const handleMonthChange = (newMonth: string) => {
-    setSelectedMonth(newMonth)
-  }
-
-  // Active Collection filter (issue #105): scope dashboard cards to its
-  // accounts. undefined when "All accounts".
-  const { activeAccountIds, activeWalletIds } = useCollectionFilter()
-  const acctIds = activeAccountIds ?? undefined
-  const walletIds = activeWalletIds ?? undefined
-  // A wallet-only collection (active, but with zero accounts) has no account
-  // data — skip the account-only cards so they render empty instead of
-  // silently falling back to "all accounts".
-  const noAccounts = activeAccountIds !== null && activeAccountIds.length === 0
-
-  const { data: comparisonMonthOptions, isLoading: comparisonMonthsLoading } = useQuery({
-    queryKey: ['dashboard', 'balance-history-months', activeAccountIds],
-    queryFn: () => dashboard.balanceHistoryMonths(acctIds),
-    enabled: !noAccounts,
-    staleTime: 60_000,
-  })
-  const availableComparisonMonths = comparisonMonthOptions ?? EMPTY_COMPARISON_MONTHS
-  const defaultMonths = useMemo(
-    () => defaultComparisonMonths(availableComparisonMonths, selectedMonth),
-    [availableComparisonMonths, selectedMonth],
-  )
-  const requestedComparisonMonths = useMemo(
-    () => searchParams.getAll(COMPARISON_MONTH_PARAM),
-    [searchParams],
-  )
-  const validComparisonMonths = useMemo(
-    () => normalizeComparisonMonths(
-      requestedComparisonMonths,
-      availableComparisonMonths,
-      selectedMonth,
-    ),
-    [requestedComparisonMonths, availableComparisonMonths, selectedMonth],
-  )
-  const comparisonMonths = validComparisonMonths.length > 0 ? validComparisonMonths : defaultMonths
-
-  useEffect(() => {
-    // Only prune once the options have loaded; a failed request must not drop a shared selection.
-    if (comparisonMonthsLoading || !comparisonMonthOptions || requestedComparisonMonths.length === 0) return
-    // After navigation the URL is ahead of selectedMonth for one render; validate against the month it asks for.
-    const urlMonth = parseMonthFromParams(searchParams)
-    if (urlMonth && urlMonth !== selectedMonth) return
-    if (
-      requestedComparisonMonths.length === validComparisonMonths.length &&
-      requestedComparisonMonths.every((month, index) => month === validComparisonMonths[index])
-    ) return
-
-    const params = new URLSearchParams(searchParams.toString())
-    params.delete(COMPARISON_MONTH_PARAM)
-    validComparisonMonths.forEach((month) => params.append(COMPARISON_MONTH_PARAM, month))
-    setSearchParams(params, { replace: true })
-  }, [
-    comparisonMonthsLoading,
-    comparisonMonthOptions,
-    requestedComparisonMonths,
-    validComparisonMonths,
-    selectedMonth,
-    searchParams,
-    setSearchParams,
-  ])
-
-  const toggleComparisonMonth = (month: string, checked: boolean) => {
-    const nextMonths = checked
-      ? [...comparisonMonths, month]
-      : comparisonMonths.filter((selected) => selected !== month)
-    if (nextMonths.length === 0 || nextMonths.length > 24) return
-
-    const params = new URLSearchParams(searchParams.toString())
-    params.delete(COMPARISON_MONTH_PARAM)
-    const orderedMonths = [...new Set(nextMonths)].sort()
-    orderedMonths.forEach((selected) => {
-      params.append(COMPARISON_MONTH_PARAM, selected)
-    })
-    setSearchParams(params)
-  }
-
-  const { data: summary, isLoading: summaryLoading, isFetching: summaryFetching } = useQuery({
-    queryKey: ['dashboard', 'summary', selectedMonth, activeAccountIds, activeWalletIds],
-    queryFn: () => dashboard.summary(monthParam, undefined, acctIds, walletIds),
-  })
-
-  const { data: spending, isLoading: spendingLoading } = useQuery({
-    queryKey: ['dashboard', 'spending', selectedMonth, activeAccountIds],
-    queryFn: () => dashboard.spendingByCategory(monthParam, acctIds),
-    enabled: !noAccounts,
-  })
-
-
-  const { data: balanceHistory, isLoading: balanceHistoryLoading } = useQuery({
-    queryKey: ['dashboard', 'balance-history', selectedMonth, activeAccountIds, comparisonMonths],
-    queryFn: () => dashboard.balanceHistory(
-      monthParam,
-      acctIds,
-      comparisonMonths.length > 0 ? comparisonMonths.map((value) => `${value}-01`) : undefined,
-    ),
-    enabled: !noAccounts && !comparisonMonthsLoading,
-  })
-
-  const { data: currentMonthTxs, isLoading: currentTxLoading } = useQuery({
-    queryKey: ['transactions', 'cumulative', selectedMonth, activeAccountIds],
-    queryFn: () => transactions.list({
-      from: monthStart,
-      to: monthEnd,
-      limit: 500,
-      exclude_transfers: true,
-      account_ids: acctIds,
-    }),
-    enabled: !noAccounts,
-  })
-
-  // Same month grid the transactions page renders, scoped to the active
-  // collection's accounts. Only fetched while the calendar is on screen.
-  const calendarAccountIds = acctIds && acctIds.length > 0 ? acctIds : undefined
-  const { data: calendarData, isLoading: calendarLoading } = useQuery({
-    queryKey: ['transactions', 'calendar', selectedMonth, activeAccountIds],
-    enabled: txViewMode === 'calendar' && !noAccounts,
-    queryFn: () => transactions.calendar({
-      month: monthStart,
-      account_ids: calendarAccountIds,
-    }),
-  })
-
-  // Resolve group_id → name for the badge on split transactions.
-  const { data: allGroups } = useQuery({
-    queryKey: ['groups', 'all'],
-    queryFn: () => groupsApi.list(true),
-    staleTime: 60_000,
-  })
-  const groupNameById = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const g of allGroups ?? []) map.set(g.id, g.name)
-    return map
-  }, [allGroups])
-
-  const { data: projectedTxs, isLoading: projectedTxLoading } = useQuery({
-    queryKey: ['dashboard', 'projected-transactions', selectedMonth],
-    queryFn: () => dashboard.projectedTransactions({ month: monthParam }),
-  })
-
-  const { data: budgetComparison } = useQuery({
-    queryKey: ['budgets', 'comparison', selectedMonth],
-    queryFn: () => budgets.comparison(monthParam),
-  })
-
-  const { data: categoriesList } = useQuery({
-    queryKey: ['categories'],
-    queryFn: categoriesApi.list,
-  })
-
-  const { data: categoryGroupsList } = useQuery({
-    queryKey: ['categoryGroups'],
-    queryFn: categoryGroupsApi.list,
-  })
-
-  const { data: accountsList, isLoading: accountsLoading, isError: accountsError } = useQuery({
-    queryKey: ['accounts'],
-    queryFn: () => accountsApi.list(),
-  })
-
-  const { data: payeesList } = useQuery({
-    queryKey: ['payees'],
-    queryFn: payeesApi.list,
-  })
-
-  const { data: goalsSummary } = useQuery({
-    queryKey: ['goals', 'summary'],
-    queryFn: () => goalsApi.summary(3),
-  })
-
-  const updateMutation = useMutation({
-    mutationFn: ({ id, ...data }: TransactionSavePayload & { id: string }) =>
-      transactions.update(id, data),
-    onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      setDialogOpen(false)
-      setEditingTx(null)
-    },
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: (id: string) => transactions.delete(id),
-    onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      setDialogOpen(false)
-      setEditingTx(null)
-    },
-  })
-
-  const unlinkTransferMutation = useMutation({
-    mutationFn: (pairId: string) => transactions.unlinkTransfer(pairId),
-    onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      setDialogOpen(false)
-      setEditingTx(null)
-    },
-  })
-
-  const createRuleMutation = useMutation({
-    mutationFn: (data: Omit<Rule, 'id' | 'user_id'>) => rulesApi.create(data),
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ['rules'] })
-      setCreateRuleOpen(false)
-      setCreateRuleInitialData(undefined)
-      const applied = result.applied_count ?? 0
-      if (applied > 0) {
-        invalidateFinancialQueries(queryClient)
-        queryClient.invalidateQueries({ queryKey: ['payees'] })
-        toast.success(t('rules.createdAndApplied', { count: applied }))
-      } else {
-        toast.success(t('rules.created'))
-      }
-    },
-    onError: (error: unknown) => {
-      const err = error as { response?: { status?: number } }
-      if (err?.response?.status === 409) {
-        toast.error(t('rules.duplicateName'))
-      } else {
-        toast.error(t('common.error'))
-      }
-    },
-  })
-  
   const formatLastSync = (value: string | null | undefined) => {
     if (!value) return t('dashboard.never')
     const date = new Date(value)
@@ -519,6 +352,353 @@ export default function DashboardPage() {
     },
   })
 
+
+  const handleMonthChange = (newMonth: string) => {
+    setSelectedMonth(newMonth)
+  }
+
+  // Active Collection filter (issue #105): scope dashboard cards to its
+  // accounts. undefined when "All accounts".
+  const { activeAccountIds, activeWalletIds } = useCollectionFilter()
+  const acctIds = activeAccountIds ?? undefined
+  const walletIds = activeWalletIds ?? undefined
+  // A wallet-only collection (active, but with zero accounts) has no account
+  // data — skip the account-only cards so they render empty instead of
+  // silently falling back to "all accounts".
+  const noAccounts = activeAccountIds !== null && activeAccountIds.length === 0
+
+  const { data: comparisonMonthOptions, isLoading: comparisonMonthsLoading } = useQuery({
+    queryKey: ['dashboard', 'balance-history-months', activeAccountIds],
+    queryFn: () => dashboard.balanceHistoryMonths(acctIds),
+    enabled: !noAccounts && shows('balance-flow'),
+    staleTime: 60_000,
+  })
+  const availableComparisonMonths = comparisonMonthOptions ?? EMPTY_COMPARISON_MONTHS
+  const defaultMonths = useMemo(
+    () => defaultComparisonMonths(availableComparisonMonths, selectedMonth),
+    [availableComparisonMonths, selectedMonth],
+  )
+  const requestedComparisonMonths = useMemo(
+    () => searchParams.getAll(COMPARISON_MONTH_PARAM),
+    [searchParams],
+  )
+  const validComparisonMonths = useMemo(
+    () => normalizeComparisonMonths(
+      requestedComparisonMonths,
+      availableComparisonMonths,
+      selectedMonth,
+    ),
+    [requestedComparisonMonths, availableComparisonMonths, selectedMonth],
+  )
+  // With no months in the URL the server picks the same default (the months
+  // with data among the previous 12), so the chart is asked for at once
+  // instead of after the list of months.
+  const defaultComparison = requestedComparisonMonths.length === 0
+
+  useEffect(() => {
+    // Only prune once the options have loaded; a failed request must not drop a shared selection.
+    if (comparisonMonthsLoading || !comparisonMonthOptions || requestedComparisonMonths.length === 0) return
+    // After navigation the URL is ahead of selectedMonth for one render; validate against the month it asks for.
+    const urlMonth = parseMonthFromParams(searchParams)
+    if (urlMonth && urlMonth !== selectedMonth) return
+    if (
+      requestedComparisonMonths.length === validComparisonMonths.length &&
+      requestedComparisonMonths.every((month, index) => month === validComparisonMonths[index])
+    ) return
+
+    const params = new URLSearchParams(searchParams.toString())
+    params.delete(COMPARISON_MONTH_PARAM)
+    validComparisonMonths.forEach((month) => params.append(COMPARISON_MONTH_PARAM, month))
+    setSearchParams(params, { replace: true })
+  }, [
+    comparisonMonthsLoading,
+    comparisonMonthOptions,
+    requestedComparisonMonths,
+    validComparisonMonths,
+    selectedMonth,
+    searchParams,
+    setSearchParams,
+  ])
+
+  const toggleComparisonMonth = (month: string, checked: boolean) => {
+    const nextMonths = checked
+      ? [...comparisonMonths, month]
+      : comparisonMonths.filter((selected) => selected !== month)
+    if (nextMonths.length === 0 || nextMonths.length > 24) return
+
+    const params = new URLSearchParams(searchParams.toString())
+    params.delete(COMPARISON_MONTH_PARAM)
+    const orderedMonths = [...new Set(nextMonths)].sort()
+    orderedMonths.forEach((selected) => {
+      params.append(COMPARISON_MONTH_PARAM, selected)
+    })
+    setSearchParams(params)
+  }
+
+  const { data: summary, isLoading: summaryLoading, isFetching: summaryFetching } = useQuery({
+    queryKey: ['dashboard', 'summary', selectedMonth, activeAccountIds, activeWalletIds],
+    queryFn: () => dashboard.summary(monthParam, undefined, acctIds, walletIds),
+    enabled: shows('overview') || shows('uncategorized'),
+  })
+
+  const { data: spending, isLoading: spendingLoading } = useQuery({
+    queryKey: ['dashboard', 'spending', selectedMonth, activeAccountIds],
+    queryFn: () => dashboard.spendingByCategory(monthParam, acctIds),
+    enabled: !noAccounts && shows('spending-by-category'),
+  })
+
+
+  // The balance chart always counts rows linked by reimbursements for the
+  // user's share only. The switch to show the gross balance is not offered
+  // in the interface; it may come back later as a setting.
+  const requestedMonths = validComparisonMonths.length > 0 ? validComparisonMonths : defaultMonths
+  const { data: balanceHistory, isLoading: balanceHistoryLoading } = useQuery({
+    queryKey: [
+      'dashboard', 'balance-history', selectedMonth, activeAccountIds,
+      defaultComparison ? 'default' : requestedMonths,
+    ],
+    queryFn: () => dashboard.balanceHistory(
+      monthParam,
+      acctIds,
+      !defaultComparison && requestedMonths.length > 0
+        ? requestedMonths.map((value) => `${value}-01`)
+        : undefined,
+      true,
+    ),
+    enabled: !noAccounts && (defaultComparison || !comparisonMonthsLoading) && shows('balance-flow'),
+  })
+  // What the chart compares to. By default, the months the server used, so
+  // the line drawn always matches the data it came with (a list of months
+  // read later may already count a newer month); the local default only
+  // stands in before the chart answers.
+  const comparisonMonths = defaultComparison
+    ? balanceHistory?.comparison_months ?? requestedMonths
+    : requestedMonths
+
+  const { data: currentMonthTxs, isLoading: currentTxLoading } = useQuery({
+    queryKey: ['transactions', 'cumulative', selectedMonth, activeAccountIds],
+    queryFn: () => transactions.list({
+      from: monthStart,
+      to: monthEnd,
+      limit: 500,
+      exclude_transfers: true,
+      account_ids: acctIds,
+    }),
+    enabled: !noAccounts && shows('transactions'),
+  })
+
+  // Same month grid the transactions page renders, scoped to the active
+  // collection's accounts. Only fetched while the calendar is on screen.
+  const calendarAccountIds = acctIds && acctIds.length > 0 ? acctIds : undefined
+  const { data: calendarData, isLoading: calendarLoading } = useQuery({
+    queryKey: ['transactions', 'calendar', selectedMonth, activeAccountIds, calendarDateBasis],
+    enabled: txViewMode === 'calendar' && !noAccounts && shows('transactions'),
+    queryFn: () => transactions.calendar({
+      month: monthStart,
+      account_ids: calendarAccountIds,
+      date_basis: calendarDateBasis,
+    }),
+  })
+
+  // Resolve group_id → name for the badge on split transactions.
+  const { data: allGroups } = useQuery({
+    queryKey: ['groups', 'all'],
+    queryFn: () => groupsApi.list(true),
+    staleTime: 60_000,
+    enabled: hasModule('split_groups'),
+  })
+  const groupNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const g of allGroups ?? []) map.set(g.id, g.name)
+    return map
+  }, [allGroups])
+
+  const { data: projectedTxs, isLoading: projectedTxLoading } = useQuery({
+    queryKey: ['dashboard', 'projected-transactions', selectedMonth],
+    queryFn: () => dashboard.projectedTransactions({ month: monthParam }),
+    enabled: shows('transactions'),
+  })
+
+  const { data: budgetComparison } = useQuery({
+    queryKey: ['budgets', 'comparison', selectedMonth],
+    queryFn: () => budgets.comparison(monthParam),
+    enabled: shows('spending-by-category') && hasModule('budgets'),
+  })
+
+  const { data: categoriesList } = useQuery({
+    queryKey: ['categories'],
+    queryFn: categoriesApi.list,
+  })
+
+  const { data: categoryGroupsList } = useQuery({
+    queryKey: ['categoryGroups'],
+    queryFn: categoryGroupsApi.list,
+  })
+
+  const { data: accountsList, isLoading: accountsLoading, isError: accountsError } = useQuery({
+    queryKey: ['accounts'],
+    queryFn: () => accountsApi.list(),
+  })
+
+  const { data: payeesList } = useQuery({
+    queryKey: ['payees'],
+    queryFn: payeesApi.list,
+    enabled: hasModule('payees'),
+  })
+
+  const { data: goalsSummary } = useQuery({
+    queryKey: ['goals', 'summary'],
+    queryFn: () => goalsApi.summary(3),
+    enabled: shows('goals') && hasModule('goals'),
+  })
+
+  // Not useWorkspace(): the dashboard also renders outside a workspace provider.
+  const canWrite = useContext(WorkspaceContext)?.canWrite ?? false
+
+  // Unlike updateMutation, this leaves the panel and dialog open.
+  // A quick pick sets one row. The toast offers the same rule the transaction
+  // dialog's "Create rule" builds, so the rows like it can follow in one step.
+  const quickCategorizeMutation = useMutation({
+    mutationFn: ({ tx, categoryId }: { tx: Transaction; categoryId: string }) =>
+      transactions.update(tx.id, { category_id: categoryId }),
+    onSuccess: (_result, { tx, categoryId }) => {
+      invalidateFinancialQueries(queryClient)
+      // Without the Rules module there is no rule to offer (the API refuses it).
+      if (!hasModule('rules')) return
+      toast.success(t('dashboard.quickCategorized'), {
+        duration: 8000,
+        action: {
+          label: t('transactions.createRule'),
+          onClick: () => handleCreateRuleFromTransaction({ ...tx, category_id: categoryId }),
+        },
+      })
+    },
+    onError: (err: unknown) => toast.error(extractApiError(err, t('common.error'))),
+  })
+
+  // The queue only fixes the order. A save can change other rows (a quick pick, or
+  // an installment saved for the whole series), so each row is re-read before it
+  // opens. Shared rows belong to another workspace and can't be re-read here.
+  const refreshTx = (tx: Transaction) => (tx.is_shared ? Promise.resolve(tx) : transactions.get(tx.id))
+
+  const findNextToEdit = async (id: string, request: number) => {
+    const start = editQueue.findIndex((tx) => tx.id === id)
+    if (start < 0) return null
+    for (const queued of editQueue.slice(start + 1)) {
+      let fresh: Transaction
+      try {
+        fresh = await refreshTx(queued)
+      } catch (err) {
+        // A row deleted since the panel loaded is skipped. Any other failure stops
+        // here; the row is still in the panel to open again.
+        if ((err as { response?: { status?: number } })?.response?.status === 404) continue
+        if (request === openRequest.current) toast.error(extractApiError(err, t('common.error')))
+        return null
+      }
+      // A row categorized or ignored since the panel loaded no longer belongs in
+      // "Categorize now" (the panel lists neither).
+      if (drillDown?.uncategorized && (fresh.category_id || fresh.is_ignored || isSplitByCategory(fresh))) continue
+      return fresh
+    }
+    return null
+  }
+
+  // Only the latest click opens: an older, slower read must not replace it. Closing
+  // the dialog also moves it on, so a late "Save & next" can't reopen anything.
+  const openRequest = useRef(0)
+  const openFromDrillDown = async (tx: Transaction, queue: Transaction[]) => {
+    const request = ++openRequest.current
+    try {
+      const fresh = await refreshTx(tx)
+      if (request !== openRequest.current) return
+      setEditQueue(queue)
+      setEditingTx(fresh)
+      setDialogOpen(true)
+    } catch (err) {
+      if (request === openRequest.current) toast.error(extractApiError(err, t('common.error')))
+    }
+  }
+
+  // Kept apart from the save, so a lookup the user walked away from can't keep
+  // a newly opened dialog busy.
+  const [loadingNext, setLoadingNext] = useState(false)
+
+  const closeEditDialog = () => {
+    openRequest.current++
+    setLoadingNext(false)
+    setDialogOpen(false)
+    setEditingTx(null)
+    setEditQueue([])
+  }
+
+  const openNextAfterSave = async (id: string, request: number) => {
+    setLoadingNext(true)
+    const next = await findNextToEdit(id, request)
+    if (request !== openRequest.current) return
+    setLoadingNext(false)
+    if (next) setEditingTx(next)
+    else closeEditDialog()
+  }
+
+  const updateMutation = useMutation({
+    mutationFn: ({ id, ...data }: TransactionSavePayload & { id: string; action?: SaveAction }) => {
+      // `action` only steers what happens after the save; it is not a field.
+      const payload = { ...data }
+      delete payload.action
+      return transactions.update(id, payload)
+    },
+    onMutate: () => openRequest.current,
+    onSuccess: (_saved, { id, action }, request) => {
+      invalidateFinancialQueries(queryClient)
+      // The dialog was closed (and maybe another row opened) during the save.
+      if (request !== openRequest.current) return
+      if (action === 'saveAndNext') void openNextAfterSave(id, request)
+      else closeEditDialog()
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (payload: { id: string; applyTo?: TransactionApplyScope }) =>
+      transactions.delete(payload.id, payload.applyTo ?? 'this'),
+    onSuccess: () => {
+      invalidateFinancialQueries(queryClient)
+      closeEditDialog()
+    },
+  })
+
+  const unlinkTransferMutation = useMutation({
+    mutationFn: (pairId: string) => transactions.unlinkTransfer(pairId),
+    onSuccess: () => {
+      invalidateFinancialQueries(queryClient)
+      closeEditDialog()
+    },
+  })
+
+  const createRuleMutation = useMutation({
+    mutationFn: (data: Omit<Rule, 'id' | 'user_id'>) => rulesApi.create(data),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ['rules'] })
+      setCreateRuleOpen(false)
+      setCreateRuleInitialData(undefined)
+      const applied = result.applied_count ?? 0
+      if (applied > 0) {
+        invalidateFinancialQueries(queryClient)
+        queryClient.invalidateQueries({ queryKey: ['payees'] })
+        toast.success(t('rules.createdAndApplied', { count: applied }))
+      } else {
+        toast.success(t('rules.created'))
+      }
+    },
+    onError: (error: unknown) => {
+      const err = error as { response?: { status?: number } }
+      if (err?.response?.status === 409) {
+        toast.error(t('rules.duplicateName'))
+      } else {
+        toast.error(t('common.error'))
+      }
+    },
+  })
+
   const handleCreateRuleFromTransaction = (tx: Transaction) => {
     const conditions = [
       { field: 'description', op: 'contains', value: tx.description },
@@ -593,22 +773,45 @@ export default function DashboardPage() {
   const projectedBalance = summary?.projected_balance_primary ?? Object.values(summary?.projected_balance ?? {}).reduce((a, b) => a + Number(b), 0)
   const hasProjectedBalance = Math.abs(projectedBalance - totalBalance) >= 0.01
   const assetsValue = summary?.assets_value_primary ?? Object.values(summary?.assets_value ?? {}).reduce((a, b) => a + b, 0)
+  // While the summary is loading or has failed, fall back to the account list
+  // so the investment row keeps showing the balance it showed before (#959).
+  // The list only holds today's balances, so a past month has nothing to show.
+  const investmentAccountsFromList = useMemo(() => (accountsList ?? [])
+    .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type === 'investment')
+    .reduce((sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0),
+    [accountsList, activeAccountIds])
+  // A collection with no accounts gets no account-only figures: the summary
+  // request carries no filter and would return workspace-wide totals.
+  const investmentAccountsValue = noAccounts
+    ? 0
+    : summary
+      ? (summary.investment_accounts_primary
+        ?? Object.values(summary.investment_accounts ?? {}).reduce((a, b) => a + Number(b), 0))
+      : (selectedMonth === currentMonth() ? investmentAccountsFromList : 0)
 
-  // Available balance: checking/savings accounts only — what's actually
-  // spendable today, as opposed to `totalBalance` (net worth: accounts +
-  // investments - open card bills). Scoped to the active Collection filter,
-  // same as the rest of the dashboard.
+  // Available balance: checking/savings/wallet — spendable / near-liquid cash.
+  // Investment brokerage accounts are excluded (issue #959); they show under
+  // net worth as "Investment accounts", not as available cash. Scoped to the
+  // active Collection filter, same as the rest of the dashboard.
   const availableBalanceAccounts = useMemo(() => {
     const all = accountsList ?? []
     const scoped = activeAccountIds ? all.filter((a) => activeAccountIds.includes(a.id)) : all
-    return scoped.filter((a) => a.type === 'checking' || a.type === 'savings')
+    return scoped.filter((a) => a.type === 'checking' || a.type === 'savings' || a.type === 'wallet')
   }, [accountsList, activeAccountIds])
-  const availableBalance = availableBalanceAccounts.reduce(
+  const availableBalanceFromAccounts = availableBalanceAccounts.reduce(
     (sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0,
   )
+  // The headline and its captions stay on the account list, so they agree with
+  // the account chips beside them. The summary's cash figure is cut off at the
+  // selected month's end, so it only fits the net-worth breakdown, next to
+  // total_balance, which uses the same cutoff (#959 review).
+  const availableBalance = availableBalanceFromAccounts
+  const netWorthCashBalance = noAccounts
+    ? 0
+    : (summary?.cash_balance_primary ?? availableBalanceFromAccounts)
   // A foreign account without a real FX rate is summed at its native amount,
   // so the headline total is an estimate; say so instead of hiding it (#1165).
-  const availableBalanceHasFxFallback = availableBalanceAccounts.some((a) => a.fx_fallback)
+  const availableBalanceHasFxFallback = hasFxEstimate(availableBalanceAccounts)
   const sortedAvailableBalanceAccounts = useMemo(
     () => sortAccountsByAbsoluteBalance(availableBalanceAccounts, (a) => a.balance_primary ?? a.current_balance),
     [availableBalanceAccounts],
@@ -621,17 +824,13 @@ export default function DashboardPage() {
   const loanBalance = (accountsList ?? [])
     .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type === 'loan')
     .reduce((sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0)
-  // Net worth's "Available balance" breakdown row: every account that is not
-  // a card or loan (unlike the headline `availableBalance`, which is
-  // checking/savings only), so with the card and loan rows it reconciles with
-  // `totalBalance` — which sums all account types.
-  const nonCardAccountsBalance = (accountsList ?? [])
-    .filter((a) => (activeAccountIds ? activeAccountIds.includes(a.id) : true) && a.type !== 'credit_card' && a.type !== 'loan')
-    .reduce((sum, a) => sum + Number(a.balance_primary ?? a.current_balance), 0)
 
   // Savings rate & projection
   const income = Number(summary?.monthly_income_primary ?? summary?.monthly_income ?? 0)
   const expenses = Number(summary?.monthly_expenses_primary ?? summary?.monthly_expenses ?? 0)
+  const expensesText = formatOutflow(expenses, primaryCurrency, locale)
+  // Money back past the spending reads "+": the card colours it as money in.
+  const expensesMoneyBack = expensesText.replace(/^\u2066/, '').startsWith('+')
   // What the month is still expected to close at, once recurring entries that
   // have not posted yet are counted. Rendered only when it differs from the
   // realised figure, so a month with nothing pending stays quiet.
@@ -650,36 +849,33 @@ export default function DashboardPage() {
   const uncategorizedAmount = summary?.pending_categorization_amount ?? 0
 
   const [catSortDesc, setCatSortDesc] = useState(true)
-  const [groupOthers, setGroupOthers] = useState(true)  
+  const [groupOthers, setGroupOthers] = useState(true)
 
   // Merged category bars data
-const mergedCategories = useMemo(() => {
-  if (!spending) return []
-  const budgetMap = new Map<string, (typeof budgetComparison extends (infer T)[] | undefined ? T : never)>()
-  if (budgetComparison) {
-    for (const b of budgetComparison) {
-      budgetMap.set(b.category_id, b)
+  const mergedCategories = useMemo(() => {
+    if (!spending) return []
+    const budgetMap = new Map<string, (typeof budgetComparison extends (infer T)[] | undefined ? T : never)>()
+    if (budgetComparison) {
+      for (const b of budgetComparison) {
+        budgetMap.set(b.category_id, b)
+      }
     }
-  }
 
-  type MergedItem = {
-    category_id: string
-    category_name: string
-    category_icon: string | null
-    category_color: string | null
-    actual: number
-    budget_amount: number | null
-    percentage_used: number | null
-    momPct: number | null
-    isGrouped: boolean
-    groupedCount?: number
-  }
+    type MergedItem = {
+      category_id: string
+      category_name: string
+      category_icon: string | null
+      category_color: string | null
+      actual: number
+      budget_amount: number | null
+      percentage_used: number | null
+      momPct: number | null
+      isGrouped: boolean
+    }
 
-  // --- Individual View (toggle off) ---
-  if (!groupOthers) {
-    return spending
+    const individualItems = spending
       .filter(s => s.category_id !== null)
-      .map(s => {
+      .map((s): MergedItem => {
         const budget = s.category_id ? budgetMap.get(s.category_id) : undefined
         // The category widget must show the same spend set as its drill-down:
         // settled transactions plus pending/future rows and recurring
@@ -704,100 +900,82 @@ const mergedCategories = useMemo(() => {
           percentage_used: budget?.percentage_used ?? null,
           momPct,
           isGrouped: false,
-        } as MergedItem
+        }
       })
-      .sort((a, b) => catSortDesc ? b.actual - a.actual : a.actual - b.actual)
-  }
+    if (!groupOthers) {
+      return individualItems.sort((a, b) => catSortDesc ? b.actual - a.actual : a.actual - b.actual)
+    }
 
-  // Grouped View (toggle on, any month)
-  const items: MergedItem[] = []
-  const seenCategoryIds = new Set<string>()
-  let othersTotal = 0
-  let othersPrevTotal = 0
-  let othersCount = 0
-  let othersBudget = 0
-  let othersIcon = null
-  let othersIconColor = null
+    const items: MergedItem[] = []
+    const seenCategoryIds = new Set<string>()
+    let othersTotal = 0
+    let othersPrevTotal = 0
+    let othersCount = 0
+    let othersBudget = 0
+    let othersIcon: string | null = null
+    let othersIconColor: string | null = null
 
-  for (const s of spending) {
-    if (s.category_id === null) continue
-    seenCategoryIds.add(s.category_id)
-    const budget = budgetMap.get(s.category_id)
-    const actual = s.total
-    const hasBudget = budget != null && Number(budget.budget_amount) > 0
+    for (const item of individualItems) {
+      seenCategoryIds.add(item.category_id)
+      if (item.budget_amount != null && item.budget_amount > 0) {
+        items.push(item)
+      } else {
+        othersTotal += item.actual
+        const budget = budgetMap.get(item.category_id)
+        othersPrevTotal += budget?.projected_prev_month_amount != null
+          ? Number(budget.projected_prev_month_amount)
+          : 0
+        othersCount += 1
+      }
+    }
 
-    if (hasBudget) {
-      const prevAmount = Number(budget.prev_month_amount)
-      let momPct: number | null = null
-      if (prevAmount > 0) {
-        momPct = ((actual - prevAmount) / prevAmount) * 100
-      } else if (actual > 0) {
-        momPct = 100
+    // Keep budgeted categories visible even when they had no activity this month.
+    if (budgetComparison) {
+      for (const budget of budgetComparison) {
+        if (seenCategoryIds.has(budget.category_id)) continue
+        if (Number(budget.budget_amount) <= 0) continue
+        if (budget.category_name === 'Others') {
+          othersBudget = Number(budget.budget_amount)
+          othersIcon = budget.category_icon ?? null
+          othersIconColor = budget.category_color ?? null
+          continue
+        }
+        items.push({
+          category_id: budget.category_id,
+          category_name: budget.category_name,
+          category_icon: budget.category_icon ?? null,
+          category_color: budget.category_color ?? null,
+          actual: 0,
+          budget_amount: Number(budget.budget_amount),
+          percentage_used: 0,
+          momPct: null,
+          isGrouped: false,
+        })
+      }
+    }
+
+    if (othersCount > 0) {
+      let othersMomPct: number | null = null
+      if (othersPrevTotal > 0) {
+        othersMomPct = ((othersTotal - othersPrevTotal) / othersPrevTotal) * 100
+      } else if (othersTotal > 0) {
+        othersMomPct = 100
       }
       items.push({
-        category_id: s.category_id!,
-        category_name: s.category_name,
-        category_icon: s.category_icon,
-        category_color: s.category_color,
-        actual,
-        budget_amount: Number(budget.budget_amount),
-        percentage_used: budget.percentage_used ?? null,
-        momPct,
-        isGrouped: false,
-      })
-    } else {
-      othersTotal += actual
-      othersPrevTotal += budget?.prev_month_amount != null ? Number(budget.prev_month_amount) : 0
-      othersCount += 1
-    }
-  }
-  
-  //Categories with asigned budget but no movement in that month
-  if (budgetComparison) {
-    for (const b of budgetComparison) {
-      if (seenCategoryIds.has(b.category_id)) continue
-      if (Number(b.budget_amount) <= 0) continue
-      othersBudget = b.category_name === 'Others' ? Number(b.budget_amount) : 0
-      othersIcon = b.category_name === 'Others' ? b.category_icon : null
-      othersIconColor = b.category_name === 'Others' ? b.category_color : null
-      if (b.category_name === 'Others') continue
-      
-      items.push({
-        category_id: b.category_id,
-        category_name: b.category_name,
-        category_icon: b.category_icon ?? null,
-        category_color: b.category_color ?? null,
-        actual: 0,
-        budget_amount: Number(b.budget_amount),
-        percentage_used: 0,
-        momPct: null,
-        isGrouped: false,
+        category_id: '__others__',
+        category_name: t('dashboard.otherCategories', { count: othersCount }),
+        category_icon: othersIcon,
+        category_color: othersIconColor,
+        actual: othersTotal,
+        budget_amount: othersBudget,
+        percentage_used: othersBudget > 0 ? (othersTotal / othersBudget) * 100 : null,
+        momPct: othersMomPct,
+        isGrouped: true,
       })
     }
-  }
 
-  if (othersCount > 0) {
-    let othersMomPct: number | null = null
-    if (othersPrevTotal > 0) {
-      othersMomPct = ((othersTotal - othersPrevTotal) / othersPrevTotal) * 100
-    } else if (othersTotal > 0) {
-      othersMomPct = 100
-    }
-    items.push({
-      category_id: '__others__',
-      category_name: t('dashboard.otherCategories', { count: othersCount, defaultValue: 'Otras categorías' }),
-      category_icon: othersIcon,
-      category_color: othersIconColor,
-      actual: othersTotal,
-      budget_amount: othersBudget,
-      percentage_used: (othersTotal / othersBudget) * 100,
-      momPct: othersMomPct,
-      isGrouped: true,
-      groupedCount: othersCount,
-    })
-  }
-  return items.sort((a, b) => catSortDesc ? b.actual - a.actual : a.actual - b.actual)
-}, [spending, budgetComparison, catSortDesc, groupOthers, t])
+    return items.sort((a, b) => catSortDesc ? b.actual - a.actual : a.actual - b.actual)
+  }, [spending, budgetComparison, catSortDesc, groupOthers, t])
 
   const [txPage, setTxPage] = useState(1)
   const [txSortDesc, setTxSortDesc] = useState(true)
@@ -830,6 +1008,12 @@ const mergedCategories = useMemo(() => {
     installmentNumber: number | null
     totalInstallments: number | null
     showPendingBadge: boolean
+    /** Set when the row is split across categories, to label its parts. */
+    splitSource: Transaction | null
+    /** Settlements a credit pays back, to mark it as a payback. */
+    settled_by: Transaction['settled_by']
+    /** Underlying real transaction when this row is not a virtual projection. */
+    txRef: Transaction | null
   }
 
   const [txPerPage, setTxPerPage] = useState<number>(() => {
@@ -859,7 +1043,8 @@ const mergedCategories = useMemo(() => {
       rows.push({
         key: tx.id,
         description: tx.description,
-        date: tx.date,
+        // The month holds a card row on its bill's due date in accrual mode.
+        date: listDate(tx),
         type: tx.type,
         amount: displayAmount,
         amountPrimary: tx.amount_primary != null ? Number(tx.amount_primary) : null,
@@ -880,13 +1065,18 @@ const mergedCategories = useMemo(() => {
         installmentNumber: tx.installment_number,
         totalInstallments: tx.total_installments,
         showPendingBadge: shouldShowPendingBadge(tx),
+        splitSource: isSplitByCategory(tx) ? tx : null,
+        settled_by: tx.settled_by,
+        txRef: tx,
       })
     }
     for (const pt of projectedTxs ?? []) {
+      // A split template's occurrence shows its parts like a split row.
+      const projectedSplit = projectedSplitSource(pt) as Transaction | null
       rows.push({
         key: `proj-${pt.recurring_id}-${pt.date}`,
         description: pt.description,
-        date: pt.date,
+        date: pt.reporting_date ?? pt.date,
         type: pt.type,
         amount: pt.amount,
         amountPrimary: pt.amount_primary ?? null,
@@ -907,6 +1097,9 @@ const mergedCategories = useMemo(() => {
         installmentNumber: null,
         totalInstallments: null,
         showPendingBadge: false,
+        splitSource: projectedSplit,
+        settled_by: undefined,
+        txRef: null,
       })
     }
     rows.sort((a, b) => txSortDesc ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date))
@@ -928,79 +1121,39 @@ const mergedCategories = useMemo(() => {
 
   const savingsRateDisplay = income === 0 && expenses > 0
     ? '---'
-    : `${savingsRate.toFixed(0)}%`
+    : mask(formatPercent(savingsRate, locale, { digits: 0 }))
 
-  return (
-    <div>
-      {/* Header */}
-      <PageHeader
-        section={greeting}
-        title={monthLabel(selectedMonth, uiLocale).replace(/^\w/, c => c.toUpperCase())}
-        action={
-          <div className="flex items-center gap-1">
-          {isGoogleUserAuth ? (
-            <button
-              className="flex flex-col items-center justify-center gap-0.5 border border-border rounded-lg px-3 py-1.5 bg-card text-foreground hover:bg-muted/50 transition-all cursor-pointer min-w-[180px] disabled:cursor-not-allowed disabled:opacity-60"
-              onClick={() => syncEmailTransaction.mutate()}
-              disabled={syncEmailTransaction.isPending}
-            >
-              <span className="text-sm">{t('dashboard.syncEmails')}</span>
-              <span className="text-xs text-muted-foreground">
-                {t('dashboard.lastUpdate', { date: formatLastSync(lastSyncEmails) })}
-              </span>
-            </button>
-          ) : (
-            <button
-              className="flex flex-col items-center justify-center gap-0.5 border border-border rounded-lg px-3 py-1.5 bg-card text-foreground hover:bg-muted/50 transition-all cursor-pointer min-w-[180px] disabled:cursor-not-allowed disabled:opacity-60"
-              onClick={openGoogleAuthWindow}
-              disabled={!googleUserAuthURL}
-            >
-              <span className="text-sm">{t('dashboard.authGoogle')}</span>
-              <span className="text-xs text-muted-foreground">{t('dashboard.authGoogleHint')}</span>
-            </button>
-          )}
-            <button
-              className="h-8 w-8 flex items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:border-border hover:text-foreground transition-all text-base"
-              onClick={() => handleMonthChange(shiftMonth(selectedMonth, -1))}
-            >&#8249;</button>
-            <Popover open={headerCalOpen} onOpenChange={setHeaderCalOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className="inline-flex items-center justify-center gap-2 border border-border rounded-lg px-3 py-1.5 text-sm bg-card text-foreground hover:bg-muted/50 transition-all cursor-pointer min-w-[180px]"
-                >
-                  <CalendarIcon className="size-3.5 text-muted-foreground" />
-                  {monthLabel(selectedMonth, uiLocale).replace(/^\w/, c => c.toUpperCase())}
-                </button>
-              </PopoverTrigger>
-              <PopoverContent align="center" className="w-auto p-0">
-                <MonthPicker
-                  locale={dateFnsLocale}
-                  selectedMonth={new Date(`${selectedMonth}-01T00:00:00`)}
-                  onMonthSelect={(date) => {
-                    if (!date) return
-                    const newMonth = format(date, 'yyyy-MM')
-                    setSelectedMonth(newMonth)
-                    setHeaderCalOpen(false)
-                  }}
-                />
-              </PopoverContent>
-            </Popover>
-            <button
-              className="h-8 w-8 flex items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:border-border hover:text-foreground transition-all text-base"
-              onClick={() => handleMonthChange(shiftMonth(selectedMonth, 1))}
-            >&#8250;</button>
-            <PageRefreshButton
-              onRefresh={() => queryClient.refetchQueries({ type: 'active' })}
-              refreshing={summaryFetching}
-            />
-          </div>
-        }
-      />
+  // Widgets that load their own data see the same month and collection.
+  const widgetScope: DashboardScope = {
+    month: selectedMonth,
+    activeAccountIds,
+    activeWalletIds,
+    noAccounts,
+    currency: userCurrency,
+  }
 
-      {/* Hero Card: Available Balance + secondary indicators */}
-      <div className="bg-card rounded-xl border border-border shadow-sm mb-5 px-5 pt-5 pb-4">
-        {/* Available balance in checking/savings accounts */}
+  // What each widget shows; the grid places them as this person arranged them.
+  const widgetContent: Record<string, ReactNode> = {
+    'spending-pace': <SpendingPaceWidget scope={widgetScope} />,
+    'spending-distribution': <SpendingDistributionWidget scope={widgetScope} />,
+    'month-result': <MonthResultWidget scope={widgetScope} />,
+    upcoming: <UpcomingWidget scope={widgetScope} />,
+    flagged: <FlaggedWidget scope={widgetScope} onOpen={(tx) => { setEditingTx(tx); setDialogOpen(true) }} />,
+    'credit-cards': <CreditCardsWidget scope={widgetScope} />,
+    assistant: <AssistantWidget />,
+    receivables: <InvoiceTotalsWidget direction="receivable" scope={widgetScope} />,
+    payables: <InvoiceTotalsWidget direction="payable" scope={widgetScope} />,
+    'receivables-aging': <AgingWidget scope={widgetScope} />,
+    'invoices-due': <InvoicesDueWidget />,
+    ...Object.fromEntries(
+      (pluginWidgets ?? []).map((entry) => [entry.id, <PluginWidget key={entry.id} entry={entry} scope={widgetScope} />]),
+    ),
+    'recurring-revenue': <RecurringRevenueWidget scope={widgetScope} />,
+    'card-subscriptions': <CardSubscriptionsWidget />,
+    'overview': (
+      // A container, so the indicators below lay out by the widget's width, not the screen's.
+      <div className="@container bg-card rounded-xl border border-border shadow-sm px-5 pt-5 pb-4">
+        {/* Available balance in checking/savings/wallet accounts */}
         <div className="pb-4 mb-4 border-b border-border">
           <p className="text-xs font-semibold text-muted-foreground mb-1">{t('dashboard.availableBalance')}</p>
           {summaryLoading || accountsUnavailable ? (
@@ -1034,7 +1187,7 @@ const mergedCategories = useMemo(() => {
                       <Link
                         key={acc.id}
                         to={`/accounts/${acc.id}`}
-                        className="group inline-flex items-center gap-1 text-[11px] pl-1 pr-2 py-0.5 rounded-full border border-border bg-background transition-transform duration-150 ease-out hover:scale-105 hover:border-foreground/25 focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
+                        className="group inline-flex items-center gap-1 text-[11px] ps-1 pe-2 py-0.5 rounded-full border border-border bg-background transition-transform duration-150 ease-out hover:scale-105 hover:border-foreground/25 focus:outline-none focus-visible:ring-ring/30 focus-visible:ring-[2px]"
                       >
                         {/* The bank mark is what the eye actually sorts on in a
                             row of chips; the name is the confirmation. Falls
@@ -1078,16 +1231,20 @@ const mergedCategories = useMemo(() => {
         </div>
 
         {/* Secondary indicators */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-5 gap-y-4">
+        <div className="grid grid-cols-2 @xl:grid-cols-4 gap-x-5 gap-y-4">
           {/* Income */}
           <button
             type="button"
-            className="min-w-0 text-left cursor-pointer hover:opacity-70 transition-opacity"
+            className="min-w-0 text-start cursor-pointer hover:opacity-70 transition-opacity"
             onClick={() => setDrillDown({
               title: t('dashboard.drillDownIncome', { month: monthLabelStr }),
-              type: 'credit',
+              type: 'income',
               from: monthStart,
               to: monthEnd,
+              // The card counts only the user's share of a split; the
+              // drill-down drops that while a collection scopes the view.
+              ownShare: true,
+              ownShareCredits: true,
             })}
           >
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center">{t('dashboard.monthlyIncome')}</p>
@@ -1096,7 +1253,7 @@ const mergedCategories = useMemo(() => {
             ) : (
               <>
                 <p className="text-xl font-bold tabular-nums text-emerald-600">
-                  +{mask(formatCurrency(income, primaryCurrency, locale))}
+                  {mask(ltrAmount(`+${formatCurrency(income, primaryCurrency, locale)}`))}
                 </p>
                 {Math.abs(projectedIncome - income) >= 0.01 && (
                   <p className="text-xs text-muted-foreground tabular-nums mt-1">
@@ -1110,12 +1267,16 @@ const mergedCategories = useMemo(() => {
           {/* Expenses */}
           <button
             type="button"
-            className="relative min-w-0 text-left cursor-pointer hover:opacity-70 transition-opacity before:content-[''] before:hidden sm:before:block before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border"
+            className="relative min-w-0 text-start cursor-pointer hover:opacity-70 transition-opacity before:content-[''] before:hidden @xl:before:block before:absolute before:-start-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border"
             onClick={() => setDrillDown({
               title: t('dashboard.drillDownExpenses', { month: monthLabelStr }),
-              type: 'debit',
+              // Money back lists here too and comes off the total, as on the card.
+              type: 'expense',
               from: monthStart,
               to: monthEnd,
+              ownShare: true,
+              ownShareCredits: true,
+              outflowTotal: true,
             })}
           >
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center">{t('dashboard.monthlyExpenses')}</p>
@@ -1123,12 +1284,12 @@ const mergedCategories = useMemo(() => {
               <Skeleton className="h-6 w-20" />
             ) : (
               <>
-                <p className="text-xl font-bold tabular-nums text-rose-500">
-                  -{mask(formatCurrency(expenses, primaryCurrency, locale))}
+                <p className={`text-xl font-bold tabular-nums ${expensesMoneyBack ? 'text-emerald-600' : 'text-rose-500'}`}>
+                  {mask(expensesText)}
                 </p>
                 {Math.abs(projectedExpenses - expenses) >= 0.01 && (
                   <p className="text-xs text-muted-foreground tabular-nums mt-1">
-                    {t('dashboard.projectedExpenses')} {mask(formatCurrency(projectedExpenses, primaryCurrency, locale))}
+                    {t('dashboard.projectedExpenses')} {mask(formatOutflow(projectedExpenses, primaryCurrency, locale))}
                   </p>
                 )}
               </>
@@ -1136,52 +1297,60 @@ const mergedCategories = useMemo(() => {
           </button>
 
           {/* Net worth */}
-          <div className="relative min-w-0 before:content-[''] before:hidden sm:before:block before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
+          <div className="relative min-w-0 before:content-[''] before:hidden @xl:before:block before:absolute before:-start-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center gap-1">
               {t('dashboard.netWorth')}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-muted text-muted-foreground hover:bg-primary hover:text-primary-foreground transition-colors text-[9px] font-bold leading-none"
-                  >
-                    i
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent className="w-56">
+              {/* Hover and focus show the breakdown; a click or a tap pins it, since a
+                  tooltip never opens on touch. */}
+              <InfoTip
+                className="w-56"
+                label={<>
                   <p>{t('dashboard.netWorthTooltip')}</p>
-                  <div className="mt-1.5 pt-1.5 border-t border-background/20 space-y-0.5">
+                  <div className="mt-1.5 pt-1.5 border-t border-border space-y-0.5">
                     <div className="flex justify-between gap-3">
-                      <span>{t('dashboard.availableBalance')}</span>
-                      <span>{mask(formatCurrency(nonCardAccountsBalance, primaryCurrency, locale))}</span>
+                      <span>{t('dashboard.cashBalance')}</span>
+                      <span className="whitespace-nowrap">{mask(formatCurrency(netWorthCashBalance, primaryCurrency, locale))}</span>
                     </div>
+                    {Math.abs(investmentAccountsValue) >= 0.01 && (
+                      <div className="flex justify-between gap-3">
+                        <span>{t('dashboard.investmentAccounts')}</span>
+                        <span className="whitespace-nowrap">{mask(formatCurrency(investmentAccountsValue, primaryCurrency, locale))}</span>
+                      </div>
+                    )}
                     {assetsValue > 0 && (
                       <div className="flex justify-between gap-3">
                         <span>{t('dashboard.assetsValue')}</span>
-                        <span>{mask(formatCurrency(assetsValue, primaryCurrency, locale))}</span>
+                        <span className="whitespace-nowrap">{mask(formatCurrency(assetsValue, primaryCurrency, locale))}</span>
                       </div>
                     )}
                     {creditCardBalance !== 0 && (
                       <div className="flex justify-between gap-3">
                         <span>{t('dashboard.creditCardBalance')}</span>
-                        <span>{mask(formatCurrency(creditCardBalance, primaryCurrency, locale))}</span>
+                        <span className="whitespace-nowrap">{mask(formatCurrency(creditCardBalance, primaryCurrency, locale))}</span>
                       </div>
                     )}
                     {loanBalance !== 0 && (
                       <div className="flex justify-between gap-3">
                         <span>{t('dashboard.loanBalance')}</span>
-                        <span>{mask(formatCurrency(loanBalance, primaryCurrency, locale))}</span>
+                        <span className="whitespace-nowrap">{mask(formatCurrency(loanBalance, primaryCurrency, locale))}</span>
                       </div>
                     )}
                     {hasProjectedBalance && (
                       <div className="flex justify-between gap-3">
                         <span>{t('dashboard.projectedBalance')}</span>
-                        <span>{mask(formatCurrency(projectedBalance, primaryCurrency, locale))}</span>
+                        <span className="whitespace-nowrap">{mask(formatCurrency(projectedBalance, primaryCurrency, locale))}</span>
                       </div>
                     )}
                   </div>
-                </TooltipContent>
-              </Tooltip>
+                </>}
+              >
+                <button
+                  type="button"
+                  className={`${INFO_TIP_TAP_AREA} inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-muted text-muted-foreground hover:bg-primary hover:text-primary-foreground transition-colors text-[9px] font-bold leading-none`}
+                >
+                  i
+                </button>
+              </InfoTip>
             </p>
             {/* Net worth stays neutral so the secondary row does not out-shout
                 the headline above it. It is the larger number here; colouring
@@ -1205,7 +1374,7 @@ const mergedCategories = useMemo(() => {
           </div>
 
           {/* Savings rate */}
-          <div className="relative min-w-0 before:content-[''] before:hidden sm:before:block before:absolute before:-left-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
+          <div className="relative min-w-0 before:content-[''] before:hidden @xl:before:block before:absolute before:-start-2.5 before:top-1.5 before:bottom-1.5 before:w-px before:bg-border">
             <p className="text-xs font-medium text-muted-foreground mb-1 min-h-[16px] flex items-center">{t('dashboard.savingsRate')}</p>
             {summaryLoading ? (
               <Skeleton className="h-6 w-16" />
@@ -1227,16 +1396,22 @@ const mergedCategories = useMemo(() => {
           </p>
         )}
       </div>
-
-      {/* Uncategorized banner */}
-      {!summaryLoading && (
+    ),
+    'uncategorized': (
+      !summaryLoading && (
         uncategorizedCount > 0 ? (
           <button
             type="button"
-            className="w-full flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg px-4 py-2.5 mb-5 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
+            className="w-full flex items-center justify-between gap-3 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg px-4 py-2.5 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
             onClick={() => setDrillDown({
               title: t('dashboard.drillDownUncategorized'),
               uncategorized: true,
+              // The counter above is this workspace's rows: a share of an
+              // expense from another workspace cannot be categorized from
+              // here, so it would sit in the queue forever (#469).
+              workspaceOnly: true,
+              // Nor does it count rows of closed accounts (#2172).
+              openAccountsOnly: true,
             })}
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1255,33 +1430,30 @@ const mergedCategories = useMemo(() => {
               </span>
             </div>
             <span className="shrink-0 text-sm font-semibold text-amber-600 dark:text-amber-400 hover:underline">
-              {t('dashboard.categorizeNow')} &rarr;
+              {t('dashboard.categorizeNow')} <span aria-hidden="true" className="rtl-mirror">&rarr;</span>
             </span>
           </button>
-        ) : (
-          <div className="flex items-center gap-2 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 rounded-lg px-4 py-2.5 mb-5">
+        ) : (summary?.accounts_count ?? 0) > 0 ? (
+          // With no account yet there is nothing to be caught up on: the
+          // banner would congratulate an empty workspace.
+          <div className="flex items-center gap-2 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 rounded-lg px-4 py-2.5">
             <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
             <span className="text-sm text-emerald-900 dark:text-emerald-200">{t('dashboard.allCategorized')}</span>
           </div>
-        )
-      )}
-
-      {/* Charts: Category Spending Bars + Balance Evolution */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-5" style={{ gridAutoRows: 'minmax(380px, auto)' }}>
-        {/* Category Spending Bars */}
+        ) : null
+      )
+    ),
+    'spending-by-category': (
         <div className="bg-card rounded-xl border border-border shadow-sm flex flex-col max-h-[420px]">
           <div className="px-5 py-4 border-b border-border shrink-0 flex items-center justify-between">
             <p className="text-sm font-semibold text-foreground">{t('dashboard.spendingByCategory')}</p>
             <div className="flex items-center gap-3">
               <button
                 onClick={() => setGroupOthers(v => !v)}
-                // disabled={selectedMonth !== currentMonth()}
-                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-muted-foreground"
+                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               >
                 <Layers size={13} />
-                {groupOthers
-                  ? t('dashboard.groupedView')
-                  : t('dashboard.detailedView')}
+                {groupOthers ? t('dashboard.groupedView') : t('dashboard.detailedView')}
               </button>
               <button
                 onClick={() => setCatSortDesc(v => !v)}
@@ -1304,23 +1476,26 @@ const mergedCategories = useMemo(() => {
                 {mergedCategories.map((item) => {
                   const hasBudget = item.budget_amount != null && item.budget_amount > 0
                   const pct = item.percentage_used
-                  const barColor = hasBudget
-                    ? pct! > 100 ? 'bg-rose-500' : pct! >= 80 ? 'bg-amber-400' : 'bg-emerald-500'
-                    : 'bg-muted-foreground/20'
 
                   return (
                     <div
                       key={item.category_id}
-                      className="rounded-lg px-3 py-2.5 hover:bg-muted/50 transition-colors cursor-pointer"
+                      className={`rounded-lg px-3 py-2.5 hover:bg-muted/50 transition-colors ${item.isGrouped ? 'cursor-default' : 'cursor-pointer'}`}
                       onClick={() => {
                         if (item.isGrouped) return
                         setDrillDown({
-                        title: t('dashboard.drillDownCategory', { category: item.category_name, month: monthLabelStr }),
-                        category_id: item.category_id,
-                        type: 'debit',
-                        from: monthStart,
-                        to: monthEnd,
-                      })}}
+                          title: t('dashboard.drillDownCategory', { category: item.category_name, month: monthLabelStr }),
+                          category_id: item.category_id,
+                          // The category's spending less what came back to it.
+                          type: 'expense',
+                          from: monthStart,
+                          to: monthEnd,
+                          // The category total counts only the user's share of
+                          // a split, as the Expenses card does.
+                          ownShare: true,
+                          ownShareCredits: true,
+                        })
+                      }}
                     >
                       <div className="flex items-center gap-3">
                         <CategoryIcon icon={item.category_icon} color={item.category_color} size="lg" />
@@ -1332,24 +1507,13 @@ const mergedCategories = useMemo(() => {
                               {item.momPct !== null && (
                                 <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${item.momPct > 0 ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400' : item.momPct < 0 ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400' : 'bg-muted text-muted-foreground'
                                   }`}>
-                                  {item.momPct > 0 ? '\u2191' : item.momPct < 0 ? '\u2193' : '='}{Math.abs(item.momPct).toFixed(0)}%
+                                  {mask(`${item.momPct > 0 ? '\u2191' : item.momPct < 0 ? '\u2193' : '='}${formatPercent(Math.abs(item.momPct), locale, { digits: 0 })}`)}
                                 </span>
                               )}
                             </div>
                           </div>
                           {hasBudget && (
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-1.5 bg-muted/60 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full transition-all ${barColor}`}
-                                  style={{ width: `${Math.min(pct!, 100)}%` }}
-                                />
-                              </div>
-                              <span className={`text-[11px] tabular-nums font-medium shrink-0 ${pct! > 100 ? 'text-rose-500' : pct! >= 80 ? 'text-amber-500' : 'text-muted-foreground'
-                                }`}>
-                                {mask(t('dashboard.ofBudget', { budget: formatCurrency(item.budget_amount!, userCurrency, locale) }))}
-                              </span>
-                            </div>
+                            <BudgetSpendingProgress categoryName={item.category_name} percentage={pct!} budgetAmount={item.budget_amount!} currency={userCurrency} />
                           )}
                         </div>
                       </div>
@@ -1362,8 +1526,8 @@ const mergedCategories = useMemo(() => {
             )}
           </div>
         </div>
-
-        {/* Cumulative Spending Comparison */}
+    ),
+    'balance-flow': (
         <div className="bg-card rounded-xl border border-border shadow-sm max-h-[420px] flex flex-col">
           <div className="px-5 pt-5 pb-3 shrink-0">
             <div className="flex items-start justify-between mb-0.5">
@@ -1430,33 +1594,33 @@ const mergedCategories = useMemo(() => {
                 </p>
               </div>
               {!balanceHistoryLoading && lastCurrentPoint && (
-                <div className="text-right">
+                <div className="text-end">
                   <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide">{t('dashboard.balancePeriodVariation')}</p>
                   <span className={`text-lg font-bold tabular-nums ${monthVariation >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
-                    {mask(`${monthVariation > 0 ? '+' : ''}${formatCurrency(monthVariation, userCurrency, locale)}`)}
+                    {mask(ltrAmount(`${monthVariation > 0 ? '+' : ''}${formatCurrency(monthVariation, userCurrency, locale)}`))}
                   </span>
                 </div>
               )}
             </div>
             <div className="flex items-center gap-3 mt-2">
               <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span className="inline-block w-3 h-0.5 rounded-full bg-emerald-500" />
+                <span className="inline-block w-3 h-0.5 rounded-full bg-chart-income" />
                 {t('dashboard.balanceCurrentMonthLegend')}
               </span>
               {comparisonMonths.length === 1 ? (
                 <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <span className="inline-block w-3 border-t-2 border-dashed border-slate-400" />
+                  <span className="inline-block w-3 border-t-2 border-dashed border-chart-muted" />
                   {monthLabel(comparisonMonths[0], uiLocale)}
                 </span>
               ) : (
                 <>
                   <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span className="inline-block w-3 h-0.5 rounded-full bg-slate-400" />
+                    <span className="inline-block w-3 h-0.5 rounded-full bg-chart-muted" />
                     {t('dashboard.balanceMedianLegend')}
                   </span>
                   {cumulativeData.some((point) => point.band !== null) && (
                     <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <span className="inline-block w-3 h-2 rounded-sm bg-slate-400/25" />
+                      <span className="inline-block w-3 h-2 rounded-sm bg-chart-muted/25" />
                       {t('dashboard.balanceRangeLegend')}
                     </span>
                   )}
@@ -1497,8 +1661,8 @@ const mergedCategories = useMemo(() => {
                 >
                   <defs>
                     <linearGradient id="cumGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10B981" stopOpacity={0.18} />
-                      <stop offset="95%" stopColor="#10B981" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor="var(--chart-income)" stopOpacity={0.18} />
+                      <stop offset="95%" stopColor="var(--chart-income)" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
                   <XAxis
@@ -1533,7 +1697,7 @@ const mergedCategories = useMemo(() => {
                             ...entry,
                             color: entry.value === 0
                               ? 'var(--muted-foreground)'
-                              : entry.value > 0 ? '#10B981' : '#F43F5E',
+                              : entry.value > 0 ? 'var(--chart-income)' : 'var(--chart-expense)',
                           }
                           : entry)}
                       />
@@ -1569,7 +1733,7 @@ const mergedCategories = useMemo(() => {
                     type="monotone"
                     dataKey="band"
                     stroke="none"
-                    fill="#94A3B8"
+                    fill="var(--chart-muted)"
                     fillOpacity={0.22}
                     dot={false}
                     activeDot={false}
@@ -1578,21 +1742,21 @@ const mergedCategories = useMemo(() => {
                   <Area
                     type="monotone"
                     dataKey="current"
-                    stroke="#10B981"
+                    stroke="var(--chart-income)"
                     strokeWidth={2}
                     fill="url(#cumGrad)"
                     dot={false}
-                    activeDot={{ r: 3, fill: '#10B981' }}
+                    activeDot={{ r: 3, fill: 'var(--chart-income)' }}
                     connectNulls={false}
                   />
                   <Line
                     type="monotone"
                     dataKey={comparisonMonths.length === 1 ? 'comparison' : 'median'}
-                    stroke="#94A3B8"
+                    stroke="var(--chart-muted)"
                     strokeWidth={2}
                     strokeDasharray={comparisonMonths.length === 1 ? '5 3' : undefined}
                     dot={false}
-                    activeDot={{ r: 3, fill: '#94A3B8' }}
+                    activeDot={{ r: 3, fill: 'var(--chart-muted)' }}
                     connectNulls={false}
                   />
                 </ComposedChart>
@@ -1635,19 +1799,20 @@ const mergedCategories = useMemo(() => {
             )
           })()}
         </div>
-      </div>
-
-      {/* Goals Progress Widget */}
-      {goalsSummary && goalsSummary.length > 0 && (
-        <div className="bg-card rounded-xl border border-border shadow-sm mb-5">
+    ),
+    'goals': (
+      goalsSummary && goalsSummary.length > 0 && (
+        <div className="bg-card rounded-xl border border-border shadow-sm">
           <div className="px-5 py-4 border-b border-border flex items-center justify-between">
             <p className="text-sm font-semibold text-foreground">{t('goals.dashboardTitle')}</p>
             <Link to="/goals" className="text-xs font-medium text-primary hover:underline">
-              {t('goals.viewAll')} &rarr;
+              {t('goals.viewAll')} <span aria-hidden="true" className="rtl-mirror">&rarr;</span>
             </Link>
           </div>
           <div className="divide-y divide-border">
             {goalsSummary.map((goal) => {
+              const isDebtPayoff = isDebtPayoffGoal(goal)
+              const remaining = goalRemainingAmount(goal)
               const progressColor = goal.percentage >= 100
                 ? 'bg-emerald-500'
                 : goal.percentage >= 60
@@ -1663,31 +1828,33 @@ const mergedCategories = useMemo(() => {
                 achieved: { cls: 'text-emerald-600', key: 'goals.onTrackAchieved' },
               }
               const otc = goal.on_track ? onTrackConfig[goal.on_track] : null
-              const GoalIcon = (goal.icon && ICON_MAP[goal.icon]) || Target
               return (
                 <div key={goal.id} className="px-5 py-3 flex items-center gap-4">
-                  <div
-                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-white"
-                    style={{ backgroundColor: goal.color ?? '#6B7280' }}
-                  >
-                    <GoalIcon size={14} />
-                  </div>
+                  <CategoryIcon icon={goal.icon} color={goal.color} size="md" />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <span className="text-sm font-medium text-foreground truncate">{goal.name}</span>
                       <span className="text-xs font-bold tabular-nums text-foreground shrink-0">
-                        {mask(formatCurrency(goal.current_amount, goal.currency, locale))} / {mask(formatCurrency(goal.target_amount, goal.currency, locale))}
+                        {isDebtPayoff
+                          ? remaining > 0
+                            ? t(Number(goal.target_amount) < 0 ? 'goals.remainingToTarget' : 'goals.remainingDebt', {
+                                amount: mask(formatCurrency(remaining, goal.currency, locale)),
+                              })
+                            : isDebtCleared(goal)
+                              ? t('goals.debtPaidOff')
+                              : t('goals.debtTargetReached')
+                          : `${mask(formatCurrency(goal.current_amount, goal.currency, locale))} / ${mask(formatCurrency(goal.target_amount, goal.currency, locale))}`}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
                       <div className="flex-1 h-1.5 bg-muted/60 rounded-full overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all ${progressColor}`}
-                          style={{ width: `${Math.min(goal.percentage, 100)}%` }}
+                          style={{ width: `${Math.min(Math.max(goal.percentage, 0), 100)}%` }}
                         />
                       </div>
                       <span className="text-[11px] font-bold tabular-nums text-muted-foreground shrink-0">
-                        {goal.percentage.toFixed(0)}%
+                        {mask(formatPercent(goal.percentage, locale, { digits: 0 }))}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 mt-1 text-[11px] text-muted-foreground">
@@ -1706,9 +1873,9 @@ const mergedCategories = useMemo(() => {
             })}
           </div>
         </div>
-      )}
-
-      {/* Period Transactions */}
+      )
+    ),
+    'transactions': (
       <div>
         {/* One control bar for both views, so the switch never moves between them. */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1744,6 +1911,8 @@ const mergedCategories = useMemo(() => {
             onOpenTransaction={handleOpenCalendarTransaction}
             accounts={accountsList}
             userCurrency={userCurrency}
+            dateBasis={calendarDateBasis}
+            onDateBasisChange={setCalendarDateBasis}
           />
         )}
 
@@ -1762,7 +1931,7 @@ const mergedCategories = useMemo(() => {
                     {pagedRows.map((row) => (
                       <div
                         key={row.key}
-                        className={`flex items-center gap-3 pl-3 pr-3 py-3 border-b border-border last:border-0 bg-card ${row.isProjected ? '' : 'cursor-pointer active:bg-muted/60'
+                        className={`flex items-center gap-3 ps-3 pe-3 py-3 border-b border-border last:border-0 bg-card ${row.isProjected ? '' : 'cursor-pointer active:bg-muted/60'
                           }`}
                         onClick={() => {
                           if (row.isProjected) return
@@ -1776,13 +1945,16 @@ const mergedCategories = useMemo(() => {
                       >
                         {/* Category Icon */}
                         <div className="shrink-0">
-                          <CategoryIcon icon={row.categoryIcon} color={row.categoryColor} size="md" />
+                          {row.splitSource
+                            ? <TransactionCategoryIcon tx={row.splitSource} size="md" />
+                            : <CategoryIcon icon={row.categoryIcon} color={row.categoryColor} size="md" />}
                         </div>
 
                         {/* Content */}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <p className="text-sm font-semibold text-foreground truncate leading-tight">{row.description}</p>
+                            <p className="min-w-0 text-sm font-semibold text-foreground truncate leading-tight">{row.description}</p>
+                            {row.splitSource && <CategorySplitBadge tx={row.splitSource} compact className="shrink-0 text-[9px] px-1" />}
                             {row.groupId && (
                               <span className="inline-flex items-center text-[9px] font-semibold uppercase tracking-wide text-violet-700 bg-violet-50 border border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-900 px-1 py-0.5 rounded-full shrink-0">
                                 {row.isShared && row.parentOwnerName
@@ -1790,6 +1962,7 @@ const mergedCategories = useMemo(() => {
                                   : row.groupName ?? t('splitGroups.sharedShortBadge')}
                               </span>
                             )}
+                            <PaybackBadge tx={row} />
                             {row.isProjected && (
                               <ProjectedTransactionBadge />
                             )}
@@ -1826,12 +1999,13 @@ const mergedCategories = useMemo(() => {
                           {!row.accountId && (
                             <p className="text-xs text-muted-foreground mt-0.5">{formatDate(row.date, dateLocale)}</p>
                           )}
+                          {row.txRef && <ReportingDateBadge tx={row.txRef} locale={dateLocale} />}
                         </div>
 
                         {/* Amount */}
-                        <div className="shrink-0 text-right">
+                        <div className="shrink-0 text-end">
                           <span className={`text-sm font-bold tabular-nums ${row.isIgnored ? 'text-gray-500' : row.type === 'credit' ? 'text-emerald-600' : 'text-rose-500'}`}>
-                            {mask(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '\u2212'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`)}
+                            {mask(ltrAmount(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '\u2212'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`))}
                           </span>
                           {row.isShared && row.parentTotal != null && (
                             <div className="text-[10px] text-muted-foreground tabular-nums mt-0.5">
@@ -1860,10 +2034,10 @@ const mergedCategories = useMemo(() => {
                   <Table>
                     <TableHeader>
                       <TableRow className="border-b border-border hover:bg-transparent">
-                        <TableHead className="pl-5 text-xs font-medium text-muted-foreground hidden sm:table-cell">{t('transactions.date')}</TableHead>
+                        <TableHead className="ps-5 text-xs font-medium text-muted-foreground hidden sm:table-cell">{t('transactions.date')}</TableHead>
                         <TableHead className="text-xs font-medium text-muted-foreground">{t('transactions.description')}</TableHead>
                         <TableHead className="text-xs font-medium text-muted-foreground hidden sm:table-cell">{t('transactions.account')}</TableHead>
-                        <TableHead className="pr-5 text-right text-xs font-medium text-muted-foreground">{t('transactions.amount')}</TableHead>
+                        <TableHead className="pe-5 text-end text-xs font-medium text-muted-foreground">{t('transactions.amount')}</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -1888,15 +2062,19 @@ const mergedCategories = useMemo(() => {
                             if (tx) { setEditingTx(tx); setDialogOpen(true) }
                           }}
                         >
-                          <TableCell className="py-2.5 pl-5 text-sm text-muted-foreground tabular-nums whitespace-nowrap hidden sm:table-cell">
+                          <TableCell className="py-2.5 ps-5 text-sm text-muted-foreground tabular-nums whitespace-nowrap hidden sm:table-cell">
                             {formatDate(row.date, dateLocale)}
                           </TableCell>
-                          <TableCell className="py-2.5 pl-5 sm:pl-0">
+                          {/* w-full max-w-0: the cell takes the free width and lets the description truncate in it */}
+                          <TableCell className="py-2.5 ps-5 sm:ps-0 w-full max-w-0">
                             <div className="flex items-center gap-3">
-                              <CategoryIcon icon={row.categoryIcon} color={row.categoryColor} size="lg" />
+                              {row.splitSource
+                                ? <TransactionCategoryIcon tx={row.splitSource} size="lg" />
+                                : <CategoryIcon icon={row.categoryIcon} color={row.categoryColor} size="lg" />}
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2">
-                                  <p className="text-sm font-semibold text-foreground truncate">{row.description}</p>
+                                  <p className="min-w-0 text-sm font-semibold text-foreground truncate">{row.description}</p>
+                                  {row.splitSource && <CategorySplitBadge tx={row.splitSource} className="shrink-0" />}
                                   {row.groupId && (
                                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-100 text-violet-700 dark:bg-violet-950/40 dark:text-violet-300 shrink-0 uppercase tracking-wide">
                                       {row.isShared && row.parentOwnerName
@@ -1904,6 +2082,7 @@ const mergedCategories = useMemo(() => {
                                         : row.groupName ?? t('splitGroups.sharedShortBadge')}
                                     </span>
                                   )}
+                                  <PaybackBadge tx={row} />
                                   {row.isProjected && (
                                     <ProjectedTransactionBadge />
                                   )}
@@ -1921,7 +2100,7 @@ const mergedCategories = useMemo(() => {
                                     </span>
                                   )}
                                   {row.isIgnored && (
-                                    <span className="ml-2 inline-flex items-center gap-1 text-xs text-gray-600 font-normal bg-gray-100 border border-gray-200 rounded px-1.5 py-0.5">
+                                    <span className="ms-2 inline-flex items-center gap-1 text-xs text-gray-600 font-normal bg-gray-100 border border-gray-200 rounded px-1.5 py-0.5">
                                       <EyeClosed className="h-3 w-3" />
                                       {t('transactions.ignored')}
                                       <span title={t('transactions.ignoreTransferHint')}><HelpCircle className="h-3 w-3 text-blue-400" /></span>
@@ -1931,6 +2110,7 @@ const mergedCategories = useMemo(() => {
                                     <Paperclip size={12} className="text-muted-foreground shrink-0" />
                                   )}
                                 </div>
+                                {row.txRef && <ReportingDateBadge tx={row.txRef} locale={dateLocale} />}
                                 <p className="text-xs text-muted-foreground sm:hidden">{formatDate(row.date, dateLocale)}</p>
                               </div>
                             </div>
@@ -1949,9 +2129,9 @@ const mergedCategories = useMemo(() => {
                               )
                             })()}
                           </TableCell>
-                          <TableCell className="py-2.5 pr-5 text-right">
+                          <TableCell className="py-2.5 pe-5 text-end">
                             <span className={`text-sm font-semibold tabular-nums ${row.isIgnored ? 'text-gray-500' : row.type === 'credit' ? 'text-emerald-600' : 'text-rose-500'}`}>
-                              {mask(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '-'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`)}
+                              {mask(ltrAmount(`${row.isIgnored ? ' ' : row.type === 'credit' ? '+' : '-'}${formatCurrency(Math.abs(row.amount), row.currency, locale)}`))}
                             </span>
                             {row.isShared && row.parentTotal != null && (
                               <span className="block text-[10px] text-muted-foreground tabular-nums">
@@ -2042,6 +2222,133 @@ const mergedCategories = useMemo(() => {
           </div>
         )}
       </div>
+    ),
+  }
+
+  return (
+    <div>
+      {/* Header */}
+      <PageHeader
+        section={greeting}
+        title={monthLabel(selectedMonth, uiLocale).replace(/^\w/, c => c.toUpperCase())}
+        action={
+          <div className="flex items-center gap-1">
+            {isGoogleUserAuth ? (
+              <button
+                className="flex flex-col items-center justify-center gap-0.5 border border-border rounded-lg px-3 py-1.5 bg-card text-foreground hover:bg-muted/50 transition-all cursor-pointer min-w-[180px] disabled:cursor-not-allowed disabled:opacity-60"
+                onClick={() => syncEmailTransaction.mutate()}
+                disabled={syncEmailTransaction.isPending}
+              >
+                <span className="text-sm">{t('dashboard.syncEmails')}</span>
+                <span className="text-xs text-muted-foreground">
+                  {t('dashboard.lastUpdate', { date: formatLastSync(lastSyncEmails) })}
+                </span>
+              </button>
+            ) : (
+              <button
+                className="flex flex-col items-center justify-center gap-0.5 border border-border rounded-lg px-3 py-1.5 bg-card text-foreground hover:bg-muted/50 transition-all cursor-pointer min-w-[180px] disabled:cursor-not-allowed disabled:opacity-60"
+                onClick={openGoogleAuthWindow}
+                disabled={!googleUserAuthURL}
+              >
+                <span className="text-sm">{t('dashboard.authGoogle')}</span>
+                <span className="text-xs text-muted-foreground">{t('dashboard.authGoogleHint')}</span>
+              </button>
+            )}
+            <button
+              className="h-8 w-8 flex items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:border-border hover:text-foreground transition-all text-base"
+              onClick={() => handleMonthChange(shiftMonth(selectedMonth, -1))}
+            >&#8249;</button>
+            <Popover open={headerCalOpen} onOpenChange={setHeaderCalOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex items-center justify-center gap-2 border border-border rounded-lg px-3 py-1.5 text-sm bg-card text-foreground hover:bg-muted/50 transition-all cursor-pointer min-w-[180px]"
+                >
+                  <CalendarIcon className="size-3.5 text-muted-foreground" />
+                  {monthLabel(selectedMonth, uiLocale).replace(/^\w/, c => c.toUpperCase())}
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="center" className="w-auto p-0">
+                <MonthPicker
+                  locale={dateFnsLocale}
+                  selectedMonth={new Date(`${selectedMonth}-01T00:00:00`)}
+                  onMonthSelect={(date) => {
+                    if (!date) return
+                    const newMonth = format(date, 'yyyy-MM')
+                    setSelectedMonth(newMonth)
+                    setHeaderCalOpen(false)
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
+            <button
+              className="h-8 w-8 flex items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:border-border hover:text-foreground transition-all text-base"
+              onClick={() => handleMonthChange(shiftMonth(selectedMonth, 1))}
+            >&#8250;</button>
+            <PageRefreshButton
+              onRefresh={() => queryClient.refetchQueries({ type: 'active' })}
+              refreshing={summaryFetching}
+            />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant={editing ? 'secondary' : 'outline'}
+                  size="icon"
+                  className="!size-9"
+                  aria-label={t('library.customizeDashboard')}
+                  aria-pressed={editing}
+                  onClick={() => setEditing((on) => !on)}
+                >
+                  <LayoutDashboard size={16} />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t('library.customizeDashboard')}</TooltipContent>
+            </Tooltip>
+          </div>
+        }
+      />
+
+      {!editing && <GettingStartedCard />}
+
+      {editing && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 shadow-sm">
+          <p className="text-sm text-muted-foreground">{t('library.editingDashboard')}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {dashboardLayout.isCustom && (
+              <Button variant="ghost" size="sm" onClick={dashboardLayout.reset}>
+                <RotateCcw size={14} className="me-1" />
+                {t('library.restoreDefault')}
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={() => openLibrary('widgets')}>
+              <Plus size={14} className="me-1" />
+              {t('library.addWidget')}
+            </Button>
+            <Button size="sm" onClick={() => setEditing(false)}>
+              <Check size={14} className="me-1" />
+              {t('library.done')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {!dashboardLayout.ready ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2" aria-hidden>
+          <Skeleton className="h-56 rounded-xl lg:col-span-2" />
+          <Skeleton className="h-[380px] rounded-xl" />
+          <Skeleton className="h-[380px] rounded-xl" />
+        </div>
+      ) : (
+      <WidgetGrid
+        items={gridItems}
+        entries={availableWidgets}
+        content={widgetContent}
+        editing={editing}
+        onChange={(next) => dashboardLayout.save([...next, ...keptItems])}
+        onAdd={() => openLibrary('widgets')}
+      />
+      )}
+
 
       <TransactionDrillDown
         filter={
@@ -2051,41 +2358,44 @@ const mergedCategories = useMemo(() => {
               // Keep drill-downs consistent with the collection-scoped cards
               // they open from (e.g. "Categorize now").
               account_ids:
-                drillDown.account_ids ?? (acctIds && acctIds.length > 0 ? acctIds : undefined),
+                drillDown.account_ids ?? acctIds,
+              // Scoped cards count full amounts, so the share flags follow
+              // the scope in effect now, even if the collection changed
+              // while the panel was open.
+              ownShare: drillDown.ownShare && !(drillDown.account_ids ?? acctIds),
+              ownShareCredits: drillDown.ownShareCredits && !(drillDown.account_ids ?? acctIds),
             }
             : null
         }
-        onClose={() => setDrillDown(null)}
-        onTransactionClick={(tx) => { setEditingTx(tx); setDialogOpen(true) }}
+        onClose={() => { openRequest.current++; setDrillDown(null) }}
+        onTransactionClick={openFromDrillDown}
+        quickCategorize={canWrite ? {
+          categories: categoriesList ?? [],
+          groups: categoryGroupsList ?? [],
+          onCategorize: (tx, categoryId) =>
+            quickCategorizeMutation.mutateAsync({ tx, categoryId }),
+        } : undefined}
+        accounts={accountsList}
       />
 
       <TransactionDialog
         open={dialogOpen}
-        onClose={() => { setDialogOpen(false); setEditingTx(null) }}
+        onClose={closeEditDialog}
         transaction={editingTx}
+        hasNext={!!editingTx && !!nextInQueue(editingTx.id)}
         categories={categoriesList ?? []}
         categoryGroups={categoryGroupsList ?? []}
-        accounts={(accountsList ?? []).map((a) => ({
-          id: a.id,
-          name: getAccountName(a),
-          display_name: a.display_name,
-          type: a.type,
-          currency: a.currency,
-          secured_asset_id: a.secured_asset_id,
-        }))}
-        onSave={(data) => {
-          if (editingTx) updateMutation.mutate({ id: editingTx.id, ...data })
+        accounts={accountsList ?? []}
+        onSave={(data, _recurring, _installment, _files, action) => {
+          if (editingTx) updateMutation.mutate({ id: editingTx.id, ...data, action })
         }}
-        onDelete={() => {
-          if (editingTx) deleteMutation.mutate(editingTx.id)
-        }}
+        onDelete={editingTx ? (applyTo) => deleteMutation.mutate({ id: editingTx.id, applyTo }) : undefined}
         onUnlinkTransfer={(pairId) => unlinkTransferMutation.mutate(pairId)}
         onCreateRule={(tx) => {
-          setDialogOpen(false)
-          setEditingTx(null)
+          closeEditDialog()
           handleCreateRuleFromTransaction(tx)
         }}
-        loading={updateMutation.isPending || deleteMutation.isPending || unlinkTransferMutation.isPending}
+        loading={updateMutation.isPending || loadingNext || deleteMutation.isPending || unlinkTransferMutation.isPending}
         error={updateMutation.error ? extractApiError(updateMutation.error) : deleteMutation.error ? extractApiError(deleteMutation.error) : null}
         isSynced={editingTx?.source === 'sync'}
       />

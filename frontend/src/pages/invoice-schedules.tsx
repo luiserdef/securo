@@ -32,11 +32,12 @@ import { CurrencySelect } from '@/components/currency-select'
 import { cn } from '@/lib/utils'
 import { formatCurrency } from '@/lib/format'
 import { useDisplayLocale, useDateLocale } from '@/hooks/use-display-locale'
+import { useAmountNotation } from '@/hooks/use-amount-reader'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
 import { invoiceSchedules as schedulesApi, invoices as invoicesApi, payees as payeesApi } from '@/lib/api'
-import { invoiceErrorKey, linesTotal } from '@/lib/invoice-utils'
+import { invoiceErrorKey, linesPayload, linesTotal } from '@/lib/invoice-utils'
 import { FREQUENCIES, endPayload, localToday, monthlyEquivalent } from '@/lib/invoice-schedule-utils'
 import type {
   InvoiceLineInput,
@@ -111,7 +112,7 @@ export default function InvoiceSchedulesPage() {
         action={
           canWrite ? (
             <Button size="sm" onClick={() => setCreateOpen(true)} data-testid="schedule-new-button">
-              <Plus className="h-4 w-4 mr-1.5" />
+              <Plus className="h-4 w-4 me-1.5" />
               {t('invoices.schedules.new')}
             </Button>
           ) : undefined
@@ -204,7 +205,7 @@ export default function InvoiceSchedulesPage() {
             </p>
             {filter === 'all' && canWrite && (
               <Button size="sm" className="mt-4" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-4 w-4 mr-1.5" />
+                <Plus className="h-4 w-4 me-1.5" />
                 {t('invoices.schedules.new')}
               </Button>
             )}
@@ -214,18 +215,18 @@ export default function InvoiceSchedulesPage() {
             <table className="w-full">
               <thead>
                 <tr className="border-b border-border">
-                  <th className={`${TH} pl-4 sm:pl-5 text-left`}>{t('invoices.schedules.column.name')}</th>
-                  <th className={`${TH} text-left hidden md:table-cell`}>
+                  <th className={`${TH} ps-4 sm:ps-5 text-start`}>{t('invoices.schedules.column.name')}</th>
+                  <th className={`${TH} text-start hidden md:table-cell`}>
                     {t('invoices.schedules.column.cadence')}
                   </th>
-                  <th className={`${TH} text-right w-32 pr-6`}>{t('invoices.schedules.column.monthly')}</th>
-                  <th className={`${TH} text-left w-36 hidden sm:table-cell`}>
+                  <th className={`${TH} text-end w-32 pe-6`}>{t('invoices.schedules.column.monthly')}</th>
+                  <th className={`${TH} text-start w-36 hidden sm:table-cell`}>
                     {t('invoices.schedules.column.next')}
                   </th>
-                  <th className={`${TH} text-right w-20 hidden lg:table-cell`}>
+                  <th className={`${TH} text-end w-20 hidden lg:table-cell`}>
                     {t('invoices.schedules.column.invoices')}
                   </th>
-                  <th className={`${TH} pr-4 sm:pr-5 text-right w-28`}>
+                  <th className={`${TH} pe-4 sm:pe-5 text-end w-28`}>
                     {t('invoices.schedules.column.status')}
                   </th>
                 </tr>
@@ -238,7 +239,7 @@ export default function InvoiceSchedulesPage() {
                     data-testid="schedule-row"
                     className="border-b border-border last:border-0 hover:bg-muted transition-colors cursor-pointer"
                   >
-                    <td className="py-3 pl-4 sm:pl-5">
+                    <td className="py-3 ps-4 sm:ps-5">
                       <div className="text-sm font-medium text-foreground truncate">{schedule.name}</div>
                       <div className="text-xs text-muted-foreground truncate">
                         {schedule.payee?.name ?? t('invoices.noClient')}
@@ -253,7 +254,7 @@ export default function InvoiceSchedulesPage() {
                         </span>
                       )}
                     </td>
-                    <td className="py-3 pr-6 text-right text-sm font-bold tabular-nums">
+                    <td className="py-3 pe-6 text-end text-sm font-bold tabular-nums">
                       {schedule.status === 'active'
                         ? money(schedule.monthly_amount, schedule.currency)
                         : <span className="text-muted-foreground font-medium">—</span>}
@@ -263,10 +264,10 @@ export default function InvoiceSchedulesPage() {
                         ? showDate(schedule.next_period_start)
                         : '—'}
                     </td>
-                    <td className="py-3 text-right hidden lg:table-cell text-xs text-muted-foreground tabular-nums">
+                    <td className="py-3 text-end hidden lg:table-cell text-xs text-muted-foreground tabular-nums">
                       {schedule.invoice_count}
                     </td>
-                    <td className="py-3 pr-4 sm:pr-5 text-right">
+                    <td className="py-3 pe-4 sm:pe-5 text-end">
                       <ScheduleBadge schedule={schedule} />
                     </td>
                   </tr>
@@ -345,7 +346,12 @@ function CreateScheduleDialog({
     { description: '', quantity: '1', unit_price: '0' },
   ])
 
-  const perPeriod = linesTotal(lines)
+  // The lines are text in the reader's notation ("12,50" in pt-BR), sent
+  // as plain decimals once every one of them reads.
+  const notation = useAmountNotation()
+  const { read } = notation
+  const perPeriod = linesTotal(lines, read)
+  const sentLines = linesPayload(lines, read)
   const monthly = monthlyEquivalent(perPeriod, frequency)
 
   const mutation = useMutation({
@@ -359,7 +365,7 @@ function CreateScheduleDialog({
         payment_terms_days: paymentTerms ? Number(paymentTerms) : null,
         currency: currencyCode,
         notes: notes || null,
-        lines,
+        lines: sentLines ?? [],
       }),
     onSuccess: (schedule) => {
       toast.success(t('invoices.schedules.created'))
@@ -376,6 +382,7 @@ function CreateScheduleDialog({
 
   const ready =
     name.trim().length > 0 &&
+    sentLines !== null &&
     perPeriod > 0 &&
     Boolean(startDate) &&
     (endType !== 'on_date' || Boolean(endDate)) &&
@@ -383,13 +390,15 @@ function CreateScheduleDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex flex-col max-h-[calc(100dvh-2rem)] sm:max-w-3xl">
-        <DialogHeader>
+      <DialogContent className="flex flex-col max-h-[calc(100dvh-2rem)] overflow-hidden sm:max-w-3xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle>{t('invoices.schedules.new')}</DialogTitle>
           <DialogDescription>{t('invoices.schedules.newDescription')}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        {/* The body scrolls and the footer stays: on a phone the fields
+            are taller than the screen, and Create has to stay reachable. */}
+        <div className="min-h-0 flex-1 overflow-y-auto -mx-1 px-1 space-y-4" data-testid="schedule-dialog-body">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="schedule-name">{t('invoices.schedules.field.name')}</Label>
@@ -401,10 +410,12 @@ function CreateScheduleDialog({
                 placeholder={t('invoices.schedules.field.namePlaceholder')}
               />
             </div>
-            <div className="space-y-1.5">
+            {/* min-w-0 and w-full keep a long placeholder or client name
+                inside its column on a phone instead of past the dialog edge. */}
+            <div className="min-w-0 space-y-1.5">
               <Label>{t('invoices.field.client')}</Label>
               <Select value={payeeId} onValueChange={setPayeeId}>
-                <SelectTrigger data-testid="schedule-client-select">
+                <SelectTrigger className="w-full min-w-0" data-testid="schedule-client-select">
                   <SelectValue placeholder={t('invoices.field.clientPlaceholder')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -419,10 +430,10 @@ function CreateScheduleDialog({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label>{t('invoices.schedules.field.frequency')}</Label>
               <Select value={frequency} onValueChange={(v) => setFrequency(v as InvoiceScheduleFrequency)}>
-                <SelectTrigger data-testid="schedule-frequency-select">
+                <SelectTrigger className="w-full min-w-0" data-testid="schedule-frequency-select">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -458,7 +469,7 @@ function CreateScheduleDialog({
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="schedule-currency">{t('invoices.schedules.field.currency')}</Label>
-              <CurrencySelect id="schedule-currency" value={currencyCode} onChange={setCurrencyCode} />
+              <CurrencySelect id="schedule-currency" value={currencyCode} onChange={setCurrencyCode} compact />
             </div>
           </div>
 
@@ -480,6 +491,7 @@ function CreateScheduleDialog({
             currency={currencyCode}
             showTax={(settings?.tax_fields ?? 'hidden') !== 'hidden'}
             required
+            notation={notation}
           />
 
           {/* What the agreement is worth a month, before it exists. The
@@ -502,7 +514,7 @@ function CreateScheduleDialog({
           </div>
         </div>
 
-        <DialogFooter className="gap-2">
+        <DialogFooter className="shrink-0 gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             {t('common.cancel')}
           </Button>
