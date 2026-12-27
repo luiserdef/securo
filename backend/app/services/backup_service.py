@@ -40,6 +40,7 @@ from app.models.category_group import CategoryGroup
 from app.models.collection import Collection, collection_accounts, collection_asset_groups
 from app.models.credit_card_bill import CreditCardBill
 from app.models.custom_benchmark import CustomBenchmark, CustomBenchmarkComponent
+from app.models.email_sync_rule import EmailSyncRule
 from app.models.goal import Goal
 from app.models.group import Group, GroupMember
 from app.models.group_settlement import GroupSettlement
@@ -89,7 +90,9 @@ from app.schemas.backup import (
     BackupRestoreResult,
 )
 
-FORMAT_VERSION = "1.3"
+FORMAT_VERSION = "1.4"
+# 1.4 adds workspace email sync rules to backups. They are tied to an account,
+# which is included in data backups and remapped on restore.
 # 1.3 adds the payouts holdings made (`asset_incomes`, #2457). A release
 # restores no format newer than its own: it would skip the tables it does not
 # know and report the restore as done.
@@ -152,12 +155,14 @@ RESTORE_ORDER: list[str] = [
     "workspace_tax_ids",
     "category_groups",
     "categories",
+    "email_sync_rules",
     "payees",
     "payee_tax_ids",
     "payee_mappings",
     "asset_groups",
     "assets",
     "accounts",
+    "email_sync_rules",
     "account_reserved_balances",
     "account_cards",
     "collections",
@@ -208,6 +213,7 @@ MODEL_SPECS: dict[str, EntitySpec] = {
     "payee_tax_ids": EntitySpec("payee_tax_ids", PayeeTaxId),
     "payee_mappings": EntitySpec("payee_mappings", PayeeMapping),
     "accounts": EntitySpec("accounts", Account),
+    "email_sync_rules": EntitySpec("email_sync_rules", EmailSyncRule),
     "account_reserved_balances": EntitySpec(
         "account_reserved_balances", AccountReservedBalance
     ),
@@ -302,6 +308,7 @@ CONFIG_NAMES = [
     "workspace_tax_ids",
     "category_groups",
     "categories",
+    "email_sync_rules",
     "payees",
     "payee_tax_ids",
     "payee_mappings",
@@ -327,6 +334,7 @@ DATA_NAMES = [
     "payee_tax_ids",
     "payee_mappings",
     "accounts",
+    "email_sync_rules",
     "account_reserved_balances",
     "account_cards",
     "asset_groups",

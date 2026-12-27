@@ -27,6 +27,7 @@ from app.models.asset_transaction import AssetTransaction
 from app.models.asset_value import AssetValue
 from app.models.budget import Budget
 from app.models.category import Category
+from app.models.email_sync_rule import EmailSyncRule
 from app.models.mortgage_payment_allocation import (
     MORTGAGE_PRINCIPAL_SOURCE,
     MortgagePaymentAllocation,
@@ -153,7 +154,14 @@ async def _seed_money(
         source="manual",
         status="posted",
     )
-    session.add_all([opening, payment, recurring, reserved, card, dividend])
+    email_rule = EmailSyncRule(
+        user_id=user.id,
+        workspace_id=workspace.id,
+        account_id=checking.id,
+        sender="receipts@example.com",
+        subject="Monthly bill",
+    )
+    session.add_all([opening, payment, recurring, reserved, card, dividend, email_rule])
     await session.flush()
     # A payout linked to a credit, and one entered on the holding (#2457).
     session.add_all(
@@ -374,6 +382,8 @@ async def _money(session: AsyncSession, workspace_id: uuid.UUID) -> dict:
 
 async def test_every_workspace_table_is_backed_up_or_excluded():
     assert backup_service.uncovered_workspace_tables() == set()
+    assert "email_sync_rules" in backup_service.entity_names_for_content("configuration")
+    assert "email_sync_rules" in backup_service.entity_names_for_content("data")
 
 
 async def test_export_refuses_a_partial_archive(client: AsyncClient, auth_headers, monkeypatch):
@@ -426,8 +436,28 @@ async def test_round_trip_into_a_new_workspace_keeps_every_amount(
     assert body["restored_counts"]["transaction_category_lines"] == 2
     assert body["restored_counts"]["recurring_transaction_category_lines"] == 2
     assert body["restored_counts"]["mortgage_payment_allocations"] == 1
+    assert body["restored_counts"]["email_sync_rules"] == 1
 
-    after = await _money(session, uuid.UUID(body["workspace_id"]))
+    restored_workspace_id = uuid.UUID(body["workspace_id"])
+    restored_rule = (
+        await session.execute(
+            select(EmailSyncRule).where(EmailSyncRule.workspace_id == restored_workspace_id)
+        )
+    ).scalar_one()
+    restored_account_ids = set(
+        (
+            await session.execute(
+                select(Account.id).where(Account.workspace_id == restored_workspace_id)
+            )
+        ).scalars()
+    )
+    assert restored_rule.account_id in restored_account_ids
+    assert (restored_rule.sender, restored_rule.subject) == (
+        "receipts@example.com",
+        "Monthly bill",
+    )
+
+    after = await _money(session, restored_workspace_id)
     assert after == before
 
 
@@ -700,7 +730,7 @@ async def test_round_trip_keeps_the_currency_a_budget_was_typed_in(
 
     archive = await client.get("/api/export/backup", headers=auth_headers)
     assert archive.status_code == 200
-    assert backup_service.FORMAT_VERSION == "1.3"
+    assert backup_service.FORMAT_VERSION == "1.4"
 
     restored_workspace_id = await _restore_into_a_new_workspace(
         client, auth_headers, archive.content
